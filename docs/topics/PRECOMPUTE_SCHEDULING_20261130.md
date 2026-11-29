@@ -47,7 +47,7 @@
 
 - P1 示例（QQ 卡胜率）：`Nice=10`、`IOSchedulingClass=best-effort`、`IOSchedulingPriority=6`；`Restart=on-failure`、`RestartSec=180s`、`RestartSteps=3`、`RestartMaxDelaySec=1800s`。
 - 定时：每 2 小时 `:23` 起跑，单批 15 分钟；作为 READY 的踢源。
-- 锁：`flock -w 120 -E 75`，抢不到即 BLOCKED，不长时间等待。
+- 锁：由 `tools/precompute_lock.py` 非阻塞抢 `batch.lock`；抢不到写 `blocked/batch_lock_busy` 并退出 75，抢到后 exec 目标命令并持有锁 FD。
 - P0 任务保持各自短周期 timer 与更小 Nice；P2 任务用 `Nice=19`、idle IO。
 
 ## 6. 接入现状
