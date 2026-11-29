@@ -22,7 +22,7 @@ _LOCK = threading.Lock()
 MATCHUP_MIN_GAMES = 10
 MATCHUP_FALLBACK_GAMES = 5
 MATCHUP_LIMIT = 5
-DECK_DIFF_MIN = 30
+SAMPLE_WARN = 200
 
 
 def resolve_card(database, query):
@@ -291,12 +291,12 @@ def _percent(bucket):
     return '%.1f%%' % (100 * int(bucket['wins']) / decided)
 
 
-def _difference(left, right, minimum):
+def _difference(left, right):
     left, right = left or {}, right or {}
     decided_left = int(left.get('wins') or 0) + int(left.get('losses') or 0)
     decided_right = int(right.get('wins') or 0) + int(right.get('losses') or 0)
-    if decided_left < minimum or decided_right < minimum:
-        return '样本少'
+    if not decided_left or not decided_right:
+        return '—'
     return '%+.1fpp' % (100 * left['wins'] / decided_left
                         - 100 * right['wins'] / decided_right)
 
@@ -309,16 +309,16 @@ def _table_lines(data, other, left_name, right_name):
         + _pad(right_name, widths[2]) + '｜' + _pad('差', widths[3]),
     ]
     pairs = (
-        ('总体', (data.get('matchups') or {}).get('base'), other.get('base'), 200),
+        ('总体', (data.get('matchups') or {}).get('base'), other.get('base')),
         ('先攻', (data.get('order') or {}).get('first'),
-         (other.get('order') or {}).get('first'), 100),
+         (other.get('order') or {}).get('first')),
         ('后攻', (data.get('order') or {}).get('second'),
-         (other.get('order') or {}).get('second'), 100),
+         (other.get('order') or {}).get('second')),
     )
-    for label, left, right, minimum in pairs:
+    for label, left, right in pairs:
         lines.append(_pad(label, widths[0]) + '｜' + _pad(_percent(left), widths[1]) + '｜'
                      + _pad(_percent(right), widths[2]) + '｜'
-                     + _pad(_difference(left, right, minimum), widths[3]))
+                     + _pad(_difference(left, right), widths[3]))
     return lines
 
 
@@ -327,7 +327,7 @@ def _section_lines(heading, rows, left_name, right_name):
     for row in rows:
         lines.append(f"{row.get('deck_type') or '未识别'} {_percent(row)} ｜ "
                      f"{_percent(row.get('other'))} ｜ "
-                     f"{_difference(row, row.get('other'), DECK_DIFF_MIN)}")
+                     f"{_difference(row, row.get('other'))}")
     if not rows:
         lines.append('—')
     return lines
@@ -368,8 +368,9 @@ def message(payload, *, opening=False, footer=None):
     left_name, right_name = ('起手有', '起手无') if opening else ('使用', '没使用')
     baseline = (payload.get('baseline') or {}).get('first') or {}
     sample = (payload.get('sample') or {}).get('opening' if opening else 'used')
+    sample_text = f'{sample}' + ('（样本量少）' if isinstance(sample, int) and sample < SAMPLE_WARN else '')
     lines = [
-        title(name, f'前200单卡胜率 · {label} · 样本量：{sample}'),
+        title(name, f'前200单卡胜率 · {label} · 样本量：{sample_text}'),
         f'范围：带此卡构筑 ｜ 基准：全部前200，先攻 {_percent(baseline)}',
     ]
     lines.extend(_table_lines(data, other, left_name, right_name))
