@@ -52,7 +52,7 @@
 
 ## 6. 接入现状
 
-- QQ 卡胜率：已落地三态账本、P1 权重、15 分钟预算、3→30 分钟退避；清单 937 个卡号，热门优先。
+- QQ 卡胜率：已落地三态账本、P1 权重、15 分钟预算、3→30 分钟退避；清单 937 个卡号，热门优先；定时任务已切到批量构建器（见 §8）。
 - 卡片快照：已写 running/idle/blocked 状态（P0）。
 - 卡报预计算：隔壁会话已按 75-retry/等待模式改造，沿用其 drop-in，不重复实现。
 - 其余预存任务：保持现有预算与守卫，新增/改动时按本规格接入状态账本与优先级。
@@ -61,3 +61,11 @@
 
 - 验证：`--winrate --max-seconds 0` 返回 75 并写 `blocked/max_seconds`；`systemctl show` 核对 Nice/IO/退避；下次 timer 运行后账本应出现 running→blocked/idle。
 - 回滚：删除 `91-auto.conf` 与 `50-2300.conf`，恢复备份 `data/config-backups/winrate-auto-20261130-000421/`，`daemon-reload` 并重启 timer；删除 `bot/precompute_state.py` 不影响主服务。
+
+## 8. 批量构建器（2026-11-30）
+
+- `tools/build_card_winrate_all.py`：预载 `stat_build_cards`（8.8k 构筑，约 16 秒）→ 按 20 张卡分块查 `stat_card_facts`（EXISTS 选中集）→ 复用 `card_winrate._summarize`/`_deck_bucket` 生成 payload5+payload20 → 原子写档案。
+- 口径验证：灰流丽、决斗者之力 完整 payload 与 `card_winrate.collect` 逐字段比较 **0 差异**（matchups、popular、other、baseline、sample、opening、not_used、opening_not）。
+- 性能：实测单卡 42–77 秒、3 张 203 秒（受 I/O 压力影响）；热门优先、跳过 24h 内 schema=2 档案；覆盖 937 张需数小时，按增量批次跑。
+- 服务：卡胜率 `91-auto.conf` 的 `ExecStart` 已切到该工具；状态账本、guard、预算等待语义复用。
+- 回滚：恢复 `91-auto.conf` 旧 `ExecStart`（`precompute_qq_card.py --winrate`），`daemon-reload`；新工具不写数据库，删除不影响主服务。
