@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh QQ card winrate cache daily at 00:30 (top 200, before morning jobs)
+
+[Timer]
+OnCalendar=*-*-* 00:30:00
+AccuracySec=60s
+Persistent=false
+Unit=ygobot-qq-card-winrate.service
+
+[Install]
+WantedBy=timers.target
