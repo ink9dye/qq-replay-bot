@@ -115,4 +115,5 @@
 
 **验证与回滚**
 - 隔离真实数据渲染、`rates` 夹具、`py_compile` 通过；生产 Web `card-metrics` 返回新指标，灰流丽档案重建 67 秒（4,039 字节），生产消息渲染通过。
-- 回滚恢复 `data/config-backups/card-compare-20261129-231646/` 的 `bot/card_winrate.py`、`bot/card_statistics.py`、`bot/statistics_card_metrics.js`，`chown ygo:ygo`，重启 `ygo-web` 与 `ygo-qq`。
+- 旧版档案（`schema<2`）在 `qq_card_cache.winrate_get` 按未命中处理，首次查询实时补算并写回 `schema=2`；`qq_card_cache` LF SHA16 `f5d5e017b91c89ac`。
+- 回滚恢复 `data/config-backups/card-compare-20261129-231646/` 的 `bot/card_winrate.py`、`bot/card_statistics.py`、`bot/statistics_card_metrics.js`、`bot/qq_card_cache.py`，`chown ygo:ygo`，重启 `ygo-web` 与 `ygo-qq`。
