@@ -22,6 +22,7 @@ _LOCK = threading.Lock()
 MATCHUP_MIN_GAMES = 10
 MATCHUP_FALLBACK_GAMES = 5
 MATCHUP_LIMIT = 5
+DECK_DIFF_MIN = 30
 
 
 def resolve_card(database, query):
@@ -63,7 +64,7 @@ def _matched_basis(db, replay_root, now):
     from .statistics_rank_scope import population_scope
     with population_scope('200', '200'):
         basis = eligible_views(db, Path(replay_root), float(now), False, 'default',
-                               annotate_series=False)
+                               annotate_series=False, with_diagnostics=False)
     return [dict(row) for row in basis['views']]
 
 
@@ -86,43 +87,80 @@ def _basis(db, replay_root, now):
 
 
 def _compute(database, replay_root, now, code, limit=MATCHUP_LIMIT):
-    from .card_identity import identity, facts as identity_facts
+    from .card_identity import facts as identity_facts
     from .card_statistics import _opponent_rows
+    from .qq_diagnostics import phase
+    from . import qq_winrate_basis
+    snapshot = qq_winrate_basis.load(database, now)
     with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro',
                                  uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
-        selected = [dict(row) for row in _basis(db, replay_root, now)]
-        info = identity(db, int(code))
-        codes = info['codes']
-        builds = sorted({row['build'] for row in selected})
-        copies = {}
-        marks = ','.join('?' for _ in codes)
-        for start in range(0, len(builds), 400):
-            chunk = builds[start:start + 400]
-            slots = ','.join('?' for _ in chunk)
-            for row in db.execute(
-                    f'SELECT build,SUM(copies) copies FROM stat_build_cards '
-                    f'WHERE code IN ({marks}) AND partition=? AND build IN ({slots}) '
-                    f'GROUP BY build', [*codes, 'main', *chunk]):
-                copies[row['build']] = row['copies']
-        db.execute('DROP TABLE IF EXISTS temp._card_winrate_selected')
-        db.execute('CREATE TEMP TABLE _card_winrate_selected(digest TEXT NOT NULL, '
-                   'player TEXT NOT NULL, PRIMARY KEY(digest,player))')
-        db.executemany('INSERT OR IGNORE INTO _card_winrate_selected(digest,player) VALUES(?,?)',
-                       [(row['digest'], row['player']) for row in selected])
-        facts = identity_facts(db, codes, 'main', '_card_winrate_selected')
-        for row in selected:
-            row['copies'] = copies.get(row['build'], 0)
-        opponents = _opponent_rows(db, {row['digest'] for row in selected})
-        decks = _popular_decks(db, replay_root, now)
-        used = _summarize(db, replay_root, now, selected, facts, opponents, decks, limit)
-        # initial_count is opening-hand evidence; drawn also includes later draws.
-        opening_facts = {key: dict(fact, used=(int(fact['initial_count'] > 0)
-                         if fact.get('initial_count') is not None else None))
-                         for key, fact in facts.items()}
-        opening = _summarize(db, replay_root, now, selected, opening_facts, opponents, decks, limit)
-        opening['matchups']['unit'] = 'initial_hand_small_game_perspective'
-    return dict(card=info['canonical_card'], **used, opening=opening)
+        with phase('winrate_population'):
+            basis = snapshot['rows'] if snapshot is not None else _basis(db, replay_root, now)
+        with phase('winrate_card_builds'):
+            info, selected = _card_views(db, basis, code)
+        with phase('winrate_facts'):
+            db.execute('CREATE TEMP TABLE _card_winrate_selected(digest TEXT NOT NULL, '
+                       'player TEXT NOT NULL, PRIMARY KEY(digest,player))')
+            db.executemany('INSERT OR IGNORE INTO _card_winrate_selected(digest,player) VALUES(?,?)',
+                           [(row['digest'], row['player']) for row in selected])
+            facts = identity_facts(db, info['codes'], 'main', '_card_winrate_selected')
+            opponents = _opponent_rows(db, {row['digest'] for row in selected})
+        with phase('winrate_popular_decks'):
+            if snapshot is not None and isinstance(snapshot.get('popular'), list):
+                decks = snapshot['popular']
+            else:
+                decks = _popular_decks(db, replay_root, now)
+        with phase('winrate_summary'):
+            used = _summarize(db, replay_root, now, selected, facts, opponents, decks, limit)
+            # initial_count is opening-hand evidence; drawn also includes later draws.
+            opening_facts = {key: dict(fact, used=(int(fact['initial_count'] > 0)
+                             if fact.get('initial_count') is not None else None))
+                             for key, fact in facts.items()}
+            opening = _summarize(db, replay_root, now, selected, opening_facts, opponents, decks, limit)
+            opening['matchups']['unit'] = 'initial_hand_small_game_perspective'
+            # 反向臂：同一批带此卡视角里的没使用 / 起手无；未知不计。
+            not_used_facts = _arm_facts(facts, selected, lambda row, fact: (
+                fact['used'] == 0 and row.get('usage_complete') == 1)
+                if fact.get('used') is not None else None)
+            opening_not_facts = _arm_facts(facts, selected, lambda row, fact: (
+                int(fact['initial_count']) == 0)
+                if fact.get('initial_count') is not None else None)
+            not_used = _summarize(db, replay_root, now, selected, not_used_facts, opponents, [], limit)
+            opening_not = _summarize(db, replay_root, now, selected, opening_not_facts,
+                                     opponents, [], limit)
+            for row in (used['matchups']['rows'] + used['popular_matchups']['rows']):
+                row['other'] = _deck_bucket(db, selected, not_used_facts, opponents, row['deck_type'])
+            for row in (opening['matchups']['rows'] + opening['popular_matchups']['rows']):
+                row['other'] = _deck_bucket(db, selected, opening_not_facts, opponents, row['deck_type'])
+    baseline = _baseline(basis)
+    sample = dict(used=_known_games(used['matchups']['base']) + _known_games(not_used['matchups']['base']),
+                  opening=_known_games(opening['matchups']['base']) + _known_games(opening_not['matchups']['base']))
+    return dict(card=info['canonical_card'], schema=2, **used, opening=opening,
+                not_used=dict(base=not_used['matchups']['base'], order=not_used['order']),
+                opening_not=dict(base=opening_not['matchups']['base'], order=opening_not['order']),
+                baseline=baseline, sample=sample)
+
+
+def _card_views(db, basis, code):
+    """Restrict downstream reads to views eligible for either result."""
+    from .card_identity import identity
+
+    info = identity(db, int(code))
+    codes = info['codes']
+    builds = sorted({row['build'] for row in basis})
+    copies = {}
+    marks = ','.join('?' for _ in codes)
+    for start in range(0, len(builds), 400):
+        chunk = builds[start:start + 400]
+        slots = ','.join('?' for _ in chunk)
+        for row in db.execute(
+                f'SELECT build,SUM(copies) copies FROM stat_build_cards '
+                f'WHERE code IN ({marks}) AND partition=? AND build IN ({slots}) '
+                f'GROUP BY build', [*codes, 'main', *chunk]):
+            copies[row['build']] = row['copies']
+    return info, [dict(row, copies=copies[row['build']]) for row in basis
+                  if int(copies.get(row['build']) or 0) > 0]
 
 
 def _summarize(db, replay_root, now, selected, facts, opponents, decks, limit):
@@ -139,10 +177,51 @@ def _summarize(db, replay_root, now, selected, facts, opponents, decks, limit):
     return dict(matchups=result, order=order, popular_matchups=popular)
 
 
+def _known_games(bucket):
+    bucket = bucket or {}
+    return int(bucket.get('wins', 0)) + int(bucket.get('losses', 0)) + int(bucket.get('draws', 0))
+
+
+def _bucket(rows):
+    known = [row for row in rows if row.get('outcome') in ('win', 'loss', 'draw')]
+    return dict(wins=sum(row['outcome'] == 'win' for row in known),
+                losses=sum(row['outcome'] == 'loss' for row in known),
+                draws=sum(row['outcome'] == 'draw' for row in known), games=len(known))
+
+
+def _baseline(basis):
+    return {seat: _bucket([row for row in basis if row.get('first_player') == value])
+            for seat, value in (('first', 1), ('second', 0))}
+
+
+def _arm_facts(facts, selected, predicate):
+    """把一条反向臂铺成 used=1/0/None 的事实表，交给原 matchups 口径。"""
+    result = {}
+    for row in selected:
+        fact = facts.get((row['digest'], row['player'])) or {}
+        verdict = predicate(row, fact)
+        result[(row['digest'], row['player'])] = dict(
+            fact, used=(1 if verdict is True else (None if verdict is None else 0)))
+    return result
+
+
+def _deck_bucket(db, selected, facts, opponents, deck_type):
+    """单个对手卡组下的反向臂胜率；只为已展示行补数，不参与排序。"""
+    from .card_statistics import matchups
+    subset = [row for row in selected
+              if any(other['player'] != row['player'] and other.get('deck_type') == deck_type
+                     for other in opponents.get(row['digest'], ()))]
+    if not subset:
+        return dict(wins=0, losses=0, draws=0, games=0)
+    return matchups(db, subset, facts, 'main', limit=0, opponents=opponents,
+                    prefiltered_population=True)['base']
+
+
 def _popular_decks(db, replay_root, now):
     """与前百饼图同一份人口：每人最新有效首局，按具体卡组人数排序。"""
     from .statistics_dashboard import population
-    _, _, people = population(db, Path(replay_root), float(now), resolve_rank=False)
+    _, _, people = population(db, Path(replay_root), float(now), resolve_rank=False,
+                              include_details=False)
     counts = Counter(person['deck_type'] or '未识别' for person in people
                      if person['observed'])
     total = sum(counts.values())
@@ -194,70 +273,114 @@ def collect(database, replay_root, now, card_name=None, *, code=None, limit=MATC
     return payload
 
 
-def message(payload, *, opening=False):
-    """纯文字回复：总体/先攻/后攻使用后胜率 + 对手卡组 Top 5。"""
-    code = int(payload['code'])
-    name = payload.get('name') or ('#%d' % code)
-    matchups = payload.get('matchups') or {}
-    base = matchups.get('base') or {}
-    lines = ['前200单卡胜率：%s（%08d）' % (name, code)]
-    if base.get('games'):
-        lines.append('总体使用后胜率 %.1f%%（%d胜/%d负/%d平，共%d局；双方当前前200）' % (
-            base['rate'], base['wins'], base['losses'], base['draws'], base['games']))
-    else:
-        lines.append('总体使用后胜率：暂无有效样本（双方当前前200）')
-    order = payload.get('order') or {}
-    for key, label in (('first', '先攻'), ('second', '后攻')):
-        bucket = order.get(key) or {}
-        if bucket.get('games'):
-            mark = '（样本少）' if bucket['games'] < MATCHUP_MIN_GAMES else ''
-            lines.append('%s使用后胜率 %.1f%%（%d胜/%d负/%d平，共%d局）%s' % (
-                label, bucket['rate'], bucket['wins'], bucket['losses'],
-                bucket['draws'], bucket['games'], mark))
-        else:
-            lines.append('%s使用后胜率：暂无有效样本' % label)
-    unknown = (order.get('unknown') or {}).get('games', 0)
-    if unknown:
-        lines.append('先后攻未知 %d局：仅计入总体。' % unknown)
-    popular = payload.get('popular_matchups')
-    if popular is not None:
-        popular_rows = popular.get('rows') or []
-        lines.append('对前百饼图占比最高的%d个具体卡组（使用后）：' % len(popular_rows))
-        for index, row in enumerate(popular_rows, 1):
-            prefix = '%d. %s（饼图占比%.1f%%，%d人）' % (
-                index, row['deck_type'], row['share'], row['players'])
-            if row['games']:
-                mark = '（样本少）' if row.get('low_sample') else ''
-                lines.append('%s %.1f%%（%d胜/%d负/%d平，%d局）%s' % (
-                    prefix, row['rate'], row['wins'], row['losses'], row['draws'], row['games'], mark))
-            else:
-                lines.append('%s：暂无有效样本' % prefix)
-        if not popular_rows:
-            lines.append('暂无已识别的具体卡组。')
-    rows = matchups.get('rows') or []
-    if rows:
-        lines.append('对前百卡组胜率最高的%d个（使用后）：' % len(rows))
-        for index, row in enumerate(rows, 1):
-            mark = '（样本少）' if row.get('low_sample') else ''
-            lines.append('%d. %s %.1f%%（%d胜/%d负/%d平，%d局）%s' % (
-                index, row['deck_type'], row['rate'], row['wins'], row['losses'],
-                row['draws'], row['games'], mark))
-    else:
-        lines.append('对前百卡组：暂无达到%d局的对手卡组。' % MATCHUP_FALLBACK_GAMES)
-    lines.append('口径：双方当前前200；主卡实际使用且胜负明确；平局计入分母；'
-                 '先后攻按该小局；分组不足10局标样本少；'
-                 '胜率最高榜每行至少%d局，不足时用%d局以上补足并标注。' % (
-                     MATCHUP_MIN_GAMES, MATCHUP_FALLBACK_GAMES))
-    if popular is not None:
-        lines.append('饼图榜按人数取前5，不合并大类或“其他”；样本不足仍保留，无样本不算0%。')
-    text = '\n'.join(lines)
-    if opening:
-        text = text.replace('使用后', '起手抽到后').replace(
-            '主卡实际使用', '主卡起手实际抽到')
-        text += '\n起手抽到即计入，无需使用；过程抽到不计；起手证据未知不纳入。'
+def _display_width(text):
+    from unicodedata import east_asian_width
+    return sum(2 if east_asian_width(char) in ('W', 'F', 'A') else 1 for char in str(text))
+
+
+def _pad(text, width):
+    text = str(text)
+    return text + ' ' * max(0, width - _display_width(text))
+
+
+def _percent(bucket):
+    bucket = bucket or {}
+    decided = int(bucket.get('wins') or 0) + int(bucket.get('losses') or 0)
+    if not decided:
+        return '—'
+    return '%.1f%%' % (100 * int(bucket['wins']) / decided)
+
+
+def _difference(left, right, minimum):
+    left, right = left or {}, right or {}
+    decided_left = int(left.get('wins') or 0) + int(left.get('losses') or 0)
+    decided_right = int(right.get('wins') or 0) + int(right.get('losses') or 0)
+    if decided_left < minimum or decided_right < minimum:
+        return '样本少'
+    return '%+.1fpp' % (100 * left['wins'] / decided_left
+                        - 100 * right['wins'] / decided_right)
+
+
+def _table_lines(data, other, left_name, right_name):
+    """伪装成列表：按显示宽度补齐，列名 + 总体/先攻/后攻。"""
+    widths = (4, 6, 6, 7)
+    lines = [
+        _pad('项目', widths[0]) + '｜' + _pad(left_name, widths[1]) + '｜'
+        + _pad(right_name, widths[2]) + '｜' + _pad('差', widths[3]),
+    ]
+    pairs = (
+        ('总体', (data.get('matchups') or {}).get('base'), other.get('base'), 200),
+        ('先攻', (data.get('order') or {}).get('first'),
+         (other.get('order') or {}).get('first'), 100),
+        ('后攻', (data.get('order') or {}).get('second'),
+         (other.get('order') or {}).get('second'), 100),
+    )
+    for label, left, right, minimum in pairs:
+        lines.append(_pad(label, widths[0]) + '｜' + _pad(_percent(left), widths[1]) + '｜'
+                     + _pad(_percent(right), widths[2]) + '｜'
+                     + _pad(_difference(left, right, minimum), widths[3]))
+    return lines
+
+
+def _section_lines(heading, rows, left_name, right_name):
+    lines = [f'【{heading}】{left_name} ｜ {right_name} ｜ 差']
+    for row in rows:
+        lines.append(f"{row.get('deck_type') or '未识别'} {_percent(row)} ｜ "
+                     f"{_percent(row.get('other'))} ｜ "
+                     f"{_difference(row, row.get('other'), DECK_DIFF_MIN)}")
+    if not rows:
+        lines.append('—')
+    return lines
+
+
+def _legacy_message(payload, *, opening=False):
+    from .reply_format import result, section, title
+    name = payload.get('name') or f"#{payload['code']}"
+    data = (payload.get('opening') or {}) if opening else payload
     label = '起手抽到' if opening else '实际使用'
-    return '【' + label + '】\n' + text
+    matchups = data.get('matchups') or {}
+    order = data.get('order') or {}
+    lines = [
+        title(name, f'前200单卡胜率 · {label}'),
+        f"总体 {result(matchups.get('base') or {})}",
+        f"先攻 {result(order.get('first') or {})}",
+        f"后攻 {result(order.get('second') or {})}",
+    ]
+    popular = (data.get('popular_matchups') or {}).get('rows') or []
+    best = (matchups.get('rows') or [])[:5]
+    lines.append(section('对前百饼图前5卡组'))
+    lines.extend([f"{row['deck_type']} {result(row)}" for row in popular[:5]] or ['—'])
+    lines.append(section('这张卡最好打的卡组'))
+    lines.extend([f"{row['deck_type']} {result(row)}" for row in best] or ['暂无'])
+    return '\n'.join(line.rstrip() for line in lines)
 
 
-def messages(payload):
-    return [message(payload), message(dict(payload, **payload['opening']), opening=True)]
+def message(payload, *, opening=False, footer=None):
+    """Render one perspective: 使用/没使用 or 起手有/起手无。"""
+    from .reply_format import title
+
+    name = payload.get('name') or f"#{payload['code']}"
+    if payload.get('schema') != 2:
+        return _legacy_message(payload, opening=opening)
+    data = (payload.get('opening') or {}) if opening else payload
+    other = ((payload.get('opening_not') if opening else payload.get('not_used')) or {})
+    label = '起手' if opening else '使用'
+    left_name, right_name = ('起手有', '起手无') if opening else ('使用', '没使用')
+    baseline = (payload.get('baseline') or {}).get('first') or {}
+    sample = (payload.get('sample') or {}).get('opening' if opening else 'used')
+    lines = [
+        title(name, f'前200单卡胜率 · {label} · 样本量：{sample}'),
+        f'范围：带此卡构筑 ｜ 基准：全部前200，先攻 {_percent(baseline)}',
+    ]
+    lines.extend(_table_lines(data, other, left_name, right_name))
+    lines.extend(_section_lines('对前百饼图前5卡组',
+                                (data.get('popular_matchups') or {}).get('rows') or [],
+                                left_name, right_name))
+    lines.extend(_section_lines('这张卡最好打的卡组',
+                                (data.get('matchups') or {}).get('rows') or [],
+                                left_name, right_name))
+    return '\n'.join(line.rstrip() for line in lines)
+
+
+def messages(payload, *, footer=None):
+    return [message(payload), message(payload, opening=True, footer=footer)]

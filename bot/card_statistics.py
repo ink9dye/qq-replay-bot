@@ -80,7 +80,9 @@ def rates(rows,partition):
         result['evidence'].update(complete_draw_samples=len(draws),confirmed_drawn_samples=sum(r.get('drawn')==1 for r in carried))
         result.update(draw_rate=occurrence(draws,'drawn'),use_rate=occurrence(process,'used'),
             drawn_win_rate=win_rate([r for r in carried if r.get('drawn')==1]),
+            not_drawn_win_rate=win_rate([r for r in draws if r.get('drawn')==0]),
             used_win_rate=win_rate([r for r in carried if r.get('used')==1]),
+            not_used_win_rate=win_rate([r for r in process if r.get('used')==0]),
             use_after_draw_rate=occurrence([r for r in process if r.get('drawn')==1],'used_after_draw'))
         result['draw_rate']['incomplete_carried_samples']=len(carried)-len(draws)
         result['use_rate']['incomplete_carried_samples']=len(carried)-len(process)
