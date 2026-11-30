@@ -6237,3 +6237,10 @@ QQ继续NapCat，SnowLuma仅备用，未批准迁移；不花钱、不操作认�
 - 验证：166 个源文件 LF 摘要核对一致；77 个 Python 文件 py_compile、5 个 JavaScript 文件 node --check 通过。本轮复用既有业务验收，不重跑全量测试。
 - 追加标题「使用胜率较高卡组」→「这张卡好打的卡组」，只改文案。经明确同意、无录制时仅重启 QQ，online、三服务 active、健康 200；Web/采集 PID 未变。
 - 文案版 LF SHA16 `6ce985847468b769`；回滚恢复 `data/config-backups/card-winrate-label-20261130-113052/card_winrate.py`，经批准仅重启 QQ。GitHub 回滚按主题 revert，不直接覆盖生产。
+
+### 2026-11-30 13:45 卡片统计“排除60”改为显示上也剔除60卡组
+
+- 维护者反馈网页“排除60卡组”像失效。核查：服务端 `deck_matches(no60)` 正常，13:10:48 一次对手侧 `opponent_no60=1` 的卡报请求已算完（458 局/29 行）；失效感来自前端——已选中的 `60…` 卡组仍留在 chips 和结果摘要（`summary()` 直接拼 `filters.opponent`），13:30 前后带筛选查询又因共用查询锁排队 401 秒后 503。
+- 改动仅前端：`deckFilter` 增加 `onExclude` 钩子，`deckBatch` 在开启排除60时从已选集合移除 `60` 开头名字并重绘；`summary()` 显示时剔除被排除的 60 名字；卡片统计页脚本版本升到 `20261130no60`。统计口径、取数、缓存未改。
+- 验证：两 JS `node --check`（v24.21.0）通过；线上 8788 静态资源与页面版本引用已确认为新内容；8787/8788 健康 200，三服务 active；未重启任何服务。浏览器需 Ctrl+F5（或重开页面）加载新脚本。
+- LF SHA16：`statistics_autocomplete 0aa111a8a6c76f4d`、`statistics_cards_report af448f1a69a1dc24`、`statistics_cards_report.html c770d9f6ade931d6`；备份 `data/config-backups/no60-display-20261130-1344/`。回滚恢复三文件即可，无需重启。
