@@ -25,8 +25,8 @@ from .top100 import eligible_views
 from .web_perf_metrics import measure, timed
 
 WILSON = 1.959963984540054
-METRICS = ('carried', 'drawn', 'opening')
-SORTS = ('people', 'games', 'rate', 'low', 'name')
+METRICS = ('carried', 'drawn', 'opening', 'used')
+SORTS = ('people', 'games', 'rate', 'difference', 'low', 'name')
 PARTITIONS = ('auto', 'main', 'side', 'extra')
 PHASES = ('main_first', 'main_second', 'side_first', 'side_second')
 EXTRA_TYPE_BITS = 0x40 | 0x2000 | 0x800000 | 0x4000000
@@ -381,6 +381,7 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
         for member in identify(code)['codes']})
     # opening 指标只关心“这张卡在不在起手”，且只有 >0 的行会被使用；组合需要 0 值
     # 参与分母判定，不能过滤。命中部分索引 stat_card_facts_opening 时只需 4 列。
+    # Opening reads include explicit zero for the reverse arm; NULL stays unknown.
     narrow_opening = metric == 'opening' and not combos
     needs_facts = metric != 'carried' or bool(combos)
     wanted_codes = set(needed_codes) if needed_codes is not None else None
@@ -454,8 +455,8 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
                         position = view_index.get(key)
                         if position is not None:
                             summary_unset.setdefault((code, part), set()).add(position)
-                    elif initial > 0:
-                        facts.append((code, digest, player, part, 1))
+                    else:
+                        facts.append((code, digest, player, part, initial))
                 else:
                     facts.append((code, digest, player, part, drawn, used, uad, initial))
         missing_views = keys - seen_views
@@ -467,9 +468,9 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
                 code_filter = ' AND f.code IN (' + ','.join('?' for _ in needed_codes) + ')'
                 args += list(needed_codes)
             if narrow_opening:
-                fact_sql = ('SELECT f.code,f.digest,f.player,f.partition,1 AS initial_count '
+                fact_sql = ('SELECT f.code,f.digest,f.player,f.partition,f.initial_count '
                             'FROM stat_card_facts f WHERE (f.digest,f.player) IN (' + marks + ') '
-                            'AND f.initial_count>0' + code_filter)
+                            'AND f.initial_count>=0' + code_filter)
             else:
                 fact_sql = ('SELECT ' + ','.join('f.' + field for field in fact_fields) +
                             ' FROM stat_card_facts f WHERE (f.digest,f.player) IN (' + marks + ')' + code_filter)
@@ -502,10 +503,10 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
         projection = (' AND code IN (' + ','.join('?' for _ in needed_codes) + ')') if needed_codes else ''
         args = needed_codes or ()
         if narrow_opening:
-            fact_sql = ('SELECT f.code,f.digest,f.player,f.partition,1 AS initial_count '
+            fact_sql = ('SELECT f.code,f.digest,f.player,f.partition,f.initial_count '
                         'FROM stat_card_facts f WHERE (f.digest,f.player) IN '
                         '(SELECT digest,player FROM ' + selected_table + ') '
-                        'AND f.initial_count>0' + projection)
+                        'AND f.initial_count>=0' + projection)
         else:
             fact_sql = ('SELECT ' + ','.join('f.' + field for field in fact_fields) +
                         ' FROM stat_card_facts f WHERE (f.digest,f.player) IN '
@@ -586,14 +587,22 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
         # 全表报告累计约 70 万行 × 4 遍。这里一趟同时算人数与胜负平。
         wins=losses=draws=unknown=0
         people=set()
+        other_rows = []
         for row in carried_rows:
             people.add(row['player'])
             if metric != 'carried':
                 fact = facts.get((row['digest'], row['player']))
                 if not fact:
                     continue
+                if ((metric == 'drawn' and fact.get('drawn') == 0 and row.get('draw_complete') == 1)
+                        or (metric == 'used' and fact.get('used') == 0 and row.get('usage_complete') == 1)
+                        or (metric == 'opening' and fact.get('initial_count') == 0)):
+                    other_rows.append(row)
                 if metric == 'drawn':
                     if fact.get('drawn') != 1:
+                        continue
+                elif metric == 'used':
+                    if fact.get('used') != 1:
                         continue
                 elif (fact.get('initial_count') or 0) <= 0:
                     continue
@@ -612,6 +621,7 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
         if base['denominator'] and Decimal(games) * 100 < threshold * base['denominator']:
             continue
         rate = fraction(wins, games, unknown)
+        other = win_rate(other_rows)
         rows.append(dict(
             code=code,
             name=_card_label(code, names),
@@ -623,6 +633,9 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
             draws=draws,
             unknown=unknown,
             rate=rate['percentage'],
+            other=other,
+            difference=(rate['percentage'] - other['percentage']
+                        if other['percentage'] is not None else None),
             interval=interval(wins, games),
             sample_percentage=100 * games / base['denominator'] if base['denominator'] else None,
         ))
@@ -657,6 +670,7 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
                     values[key] = max(values.get(key, 0), int(fact['initial_count']))
             initial_maps.append(values)
         hits = []
+        misses = []
         denominator = 0
         unknown = 0
         for row in selected:
@@ -678,7 +692,10 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
             denominator += 1
             if all(value > 0 for value in values):
                 hits.append(row)
+            else:
+                misses.append(row)
         rate = win_rate(hits)
+        other = win_rate(misses)
         games = rate['denominator']
         members = [ident_index.get(code, (code, [code]))[0] for code in combo]
         labels = []
@@ -698,6 +715,9 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
             draws=rate['draws'],
             unknown=unknown,
             rate=rate['percentage'],
+            other=other,
+            difference=(rate['percentage'] - other['percentage']
+                        if rate['percentage'] is not None and other['percentage'] is not None else None),
             interval=interval(rate['wins'], games),
             sample_percentage=100 * games / base['denominator'] if base['denominator'] else None,
             opening_hits=len(hits),
@@ -721,6 +741,10 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
         rows.sort(key=lambda row: (-row['games'], -row['people'], row['code']))
     elif sort_key == 'rate':
         rows.sort(key=lambda row: (-(row['rate'] if row['rate'] is not None else -1), -row['games'], row['code']))
+    elif sort_key == 'difference':
+        rows.sort(key=lambda row: (row['difference'] is None,
+                                  -(row['difference'] if row['difference'] is not None else 0),
+                                  -row['games'], row['code']))
     elif sort_key == 'low':
         rows.sort(key=lambda row: (-(row['interval'][0] if row['interval'] else -1), -row['games'], row['code']))
     else:
@@ -746,7 +770,7 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
     if eligible > len(shown):
         notes.append('共 %d 行达到门槛，只显示前 %d 行。' % (eligible, len(shown)))
     return dict(
-        version=1,
+        version=2,
         generated_at=now,
         unit='player_small_game_perspective',
         filters=dict(deck=list(filters.deck_types) if filters else [],

@@ -235,7 +235,7 @@ def response_identity(database, key):
     from urllib.parse import parse_qs
     database = Path(database)
     normalized = parse_qs(key[1], keep_blank_values=True)
-    encoded = json.dumps([6, str(database.resolve()), response_version(database), normalized],
+    encoded = json.dumps([7, str(database.resolve()), response_version(database), normalized],
                          sort_keys=True).encode()
     return database.parent/'query-cache/card-report.sqlite3','response:'+hashlib.sha256(encoded).hexdigest()
 

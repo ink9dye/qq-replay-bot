@@ -73,6 +73,7 @@
     <label>统计范围
       <select id="metric">
         <option value="drawn">抽到后</option>
+        <option value="used">使用后</option>
         <option value="carried">投入后（不论是否抽到）</option>
         <option value="opening" selected>起手中（起手就有，默认）</option>
       </select>
@@ -102,6 +103,7 @@
         <option value="people">玩家数</option>
         <option value="games">小局数</option>
         <option value="rate" selected>胜率（默认）</option>
+        <option value="difference">差值</option>
         <option value="low">区间下限</option>
         <option value="name">卡名</option>
       </select>
@@ -121,7 +123,7 @@
 <details class="method-note"><summary>统计口径</summary><p>选多张卡，同一套条件一次算完；不选卡时按当前条件列出整表。视角单位是玩家—小局，胜率按所选条件下已知胜负平计算，不强制 50%；抽到只含初始／通常／效果抽卡，不含检索回收。点卡名进入单卡详情。</p></details><footer class="data-footer" id="data-footer" hidden></footer></main>
 
 <script src="/statistics/assets/statistics_autocomplete.js?v=20261130no60"></script><script src="/statistics/assets/statistics_samples.js"></script>
-<script src="/statistics/assets/statistics_filter_controls.js?v=20261125ui2"></script><script src="/statistics/assets/statistics_cards_report.js?v=20261130no60"></script>
+<script src="/statistics/assets/statistics_filter_controls.js?v=20261125ui2"></script><script src="/statistics/assets/statistics_cards_report.js?v=20261130compare2"></script>
 <script src="/statistics/assets/statistics_nav.js?v=20261124ui1"></script>
 </body>
 </html>

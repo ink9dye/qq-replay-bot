@@ -475,7 +475,7 @@ function summary(data) {
                         side_first: 'Side局先攻', side_second: 'Side局后攻' };
   if (f.phase && f.phase.length) parts.push('局面 ' + f.phase.map((x) => phaseLabels[x] || x).join('、'));
   else parts.push('先后攻不限');
-  parts.push({ drawn: '抽到后', carried: '投入后', opening: '起手中' }[f.metric] || '');
+  parts.push({ drawn: '抽到后', used: '使用后', carried: '投入后', opening: '起手中' }[f.metric] || '');
   if (f.exclude && f.exclude.length) parts.push('起手不含 ' + f.exclude.join('、'));
   const scope = data.rank_scope || {};
   const range = { 100: '前100', 200: '前200', all: '全部' };
@@ -565,7 +565,9 @@ function render(data) {
   const head = el('thead');
   const headRow = el('tr');
   const columns = [
-    ['卡名', 'name'], ['胜率', 'rate'], ['卡号', null], ['玩家数', 'people'], ['小局', 'games'],
+    ['卡名', 'name'], ['胜率', 'rate'],
+    [({opening:'起手无胜率',drawn:'未抽到胜率',used:'未使用胜率'})[data.filters?.metric] || '反向胜率', null],
+    ['差值', 'difference'], ['卡号', null], ['玩家数', 'people'], ['小局', 'games'],
     ['胜 / 负 / 平', null], ['95% 区间', 'low'], ['样本占比', null],
   ];
   for (const [label, sortKey] of columns) {
@@ -624,7 +626,11 @@ function render(data) {
     } else {
       rateCell.classList.add('uncertain');
     }
-    tr.append(nameCell, rateCell, rowCell(row.is_combo ? '组合' : '#' + row.code, 'code-cell'),
+    const otherCell = rowCell(percent(row.other?.percentage), 'num');
+    otherCell.title = row.other ? `反向样本 ${row.other.denominator} 小局；胜/负/平 ${row.other.wins}/${row.other.losses}/${row.other.draws}` : '此标准不适用';
+    const difference = typeof row.difference === 'number'
+      ? (row.difference > 0 ? '+' : '') + row.difference.toFixed(1) + 'pp' : '—';
+    tr.append(nameCell, rateCell, otherCell, rowCell(difference, 'num'), rowCell(row.is_combo ? '组合' : '#' + row.code, 'code-cell'),
       rowCell(String(row.people), 'num'), rowCell(String(row.games), 'num'),
       rowCell(row.wins + ' / ' + row.losses + ' / ' + row.draws, 'num'),
       intervalCell(row, baseRate),
@@ -636,6 +642,7 @@ function render(data) {
   panel.append(wrap);
   panel.append(el('p', '区间为 Wilson 95% 置信区间；样本占比 = 该卡小局数 / 本次基准小局数。胜率颜色：绿 = 区间整体高于基准，红 = 区间整体低于基准，黑 = 区间跨基准或无数据；区间条中竖线为胜率，灰线为基准。', 'note'));
   panel.append(el('p', '组合行：起手率 = 同时抓到组合 / 有完整初始手牌记录的视角；胜率 = 组合起手后的小局胜率。', 'note'));
+  panel.append(el('p', '反向胜率限定同一批投入该卡的小局：起手无／未抽到／未使用；未抽到与未使用只计对应过程记录完整的样本，未知不当作未发生。差值 = 当前胜率 − 反向胜率，单位为百分点（pp），沿用本页胜负平分母。投入后不提供反向比较；组合行对比未同时起手。', 'note'));
   box.append(panel);
   $('export').disabled = false;
   $('status').textContent = '查询完成：' + data.rows.length + ' 行（共 ' + data.total + ' 行达到门槛）。';
@@ -763,7 +770,7 @@ function exportCsv() {
   const data = state.result;
   if (!data || !data.rows || !data.rows.length) return;
   const quote = (value) => '"' + String(value).replace(/"/g, '""') + '"';
-  const lines = ['code,name,games,wins,losses,draws,rate,ci_low,ci_high,sample_percentage'];
+  const lines = ['code,name,games,wins,losses,draws,rate,ci_low,ci_high,sample_percentage,other_rate,difference_pp'];
   for (const row of data.rows) {
     lines.push([
       row.code, quote(row.name), row.games, row.wins, row.losses, row.draws,
@@ -771,6 +778,8 @@ function exportCsv() {
       row.interval ? row.interval[0].toFixed(4) : '',
       row.interval ? row.interval[1].toFixed(4) : '',
       row.sample_percentage === null ? '' : row.sample_percentage.toFixed(2),
+      typeof row.other?.percentage === 'number' ? (row.other.percentage / 100).toFixed(4) : '',
+      typeof row.difference === 'number' ? row.difference.toFixed(4) : '',
     ].join(','));
   }
   const blob = new Blob(['\ufeff' + lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });

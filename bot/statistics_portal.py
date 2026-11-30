@@ -976,6 +976,8 @@ class StatisticsPortal:
             body = str(item['body'])
             if not body or len(body) > 4 * 1024 * 1024:
                 return None
+            if json.loads(body).get('version') != 2:
+                return None
             return self._reply(200, body, 'application/json; charset=utf-8',
                                {'X-Statistics-State': 'precomputed',
                                 'X-Statistics-Saved-At': str(int(saved))})
