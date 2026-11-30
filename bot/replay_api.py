@@ -29,6 +29,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 import zipfile
@@ -131,14 +132,25 @@ class ReplayStore:
         self.index_ttl = float(index_ttl)
         self._lock = threading.Lock()
         self._matches: list[dict] | None = None
+        self._total_bytes = 0
         self._built_at = 0.0
         self._fingerprint: tuple = ()
         self._refreshing = False
-        self._ledger_at = 0.0
-        self._ledger: dict[str, tuple] = {}
         self._evidence_cache: dict[str, tuple] = {}
         self._top100: frozenset = frozenset()
         self._deck_revision: int | None = None
+        self._label_work: dict | None = None
+        self._last_check = 0.0
+        self._next_refresh = 0.0
+        self.label_batch_size = 128
+        self.refresh_budget = 2.0
+        self.structural_batch_size = 512
+        self._structural_work: dict | None = None
+        self._player_matches: dict[str, list[int]] = {}
+        self._by_key: dict[str, dict] = {}
+        self._retired_indexes: list[list] = []
+        self._retire_lock = threading.Lock()
+        self.reclaim_batch_size = 128
 
     # ---- 连接 ----------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
@@ -189,36 +201,141 @@ class ReplayStore:
         return sidecar if sidecar.is_file() else None
 
     # ---- 对局索引 ------------------------------------------------------
-    def matches(self) -> list[dict]:
-        """返回对局索引：结构索引缓存；卡组名按分类 revision 同步刷新，不返回旧名。"""
+    def matches(self, *, with_total_bytes: bool = False, players=(), with_rank_scope=False):
+        """Read one complete index and its metadata under the same lock."""
         now = self.clock()
         revision = self._classification_revision()
         with self._lock:
             if self._matches is None:
+                if now < self._next_refresh:
+                    raise BusyError("warming")
                 self._matches = self._build_index()
                 self._built_at = now
-                self._fingerprint = self._data_fingerprint()
+                self._last_check = now
                 self._deck_revision = revision
-                return self._matches
-            if revision is not None and revision != self._deck_revision:
-                if self._refresh_decks():
-                    self._deck_revision = revision
-            stale = now - self._built_at > self.index_ttl
-            if stale and not self._refreshing and self._data_fingerprint() != self._fingerprint:
-                self._refreshing = True
-                threading.Thread(target=self._refresh, name="replay-index", daemon=True).start()
-            return self._matches
+            else:
+                changed = revision is not None and revision != self._deck_revision
+                due = now - self._last_check > self.index_ttl
+                pending = self._label_work is not None or self._structural_work is not None
+                if (changed or due or pending) and not self._refreshing and now >= self._next_refresh:
+                    self._refreshing = True
+                    self._next_refresh = now + 2.0
+                    threading.Thread(target=self._refresh, name="replay-index", daemon=True).start()
+            result = self._matches
+            candidates = None
+            for needle in players:
+                if not needle:
+                    continue
+                found = set()
+                for name, positions in self._player_matches.items():
+                    if needle in name:
+                        found.update(positions)
+                candidates = found if candidates is None else candidates & found
+            if candidates is not None:
+                result = [result[i] for i in sorted(candidates)]
+            if with_rank_scope:
+                return result, self._total_bytes, self._top100
+            return (result, self._total_bytes) if with_total_bytes else result
+
+    @staticmethod
+    def _index_metadata(items):
+        total = 0
+        players = {}
+        by_key = {}
+        for position, match in enumerate(items):
+            total += match["bytes"]
+            by_key[match["key"]] = match
+            for name in {name.lower() for name in match["players"]}:
+                players.setdefault(name, []).append(position)
+            if position % 256 == 255:
+                time.sleep(0)
+        return total, players, by_key
+
+    def _collect_retired(self) -> None:
+        if not self._retire_lock.acquire(blocking=False):
+            return
+        try:
+            if not self._retired_indexes:
+                return
+            old = self._retired_indexes[0]
+            if sys.getrefcount(old) > 3:
+                return
+            for _ in range(4):
+                del old[-self.reclaim_batch_size:]
+                time.sleep(0)
+                if not old:
+                    self._retired_indexes.pop(0)
+                    break
+        finally:
+            self._retire_lock.release()
+
+    @staticmethod
+    def _background_allowed() -> bool:
+        if os.name != "posix":
+            return True
+        try:
+            available = next(int(line.split()[1]) for line in
+                             Path("/proc/meminfo").read_text().splitlines()
+                             if line.startswith("MemAvailable:"))
+            full = next(line for line in Path("/proc/pressure/io").read_text().splitlines()
+                        if line.startswith("full "))
+            pressure = float(next(part.split("=", 1)[1] for part in full.split()
+                                  if part.startswith("avg10=")))
+            return available >= 256 * 1024 and pressure < 20.0 and os.getloadavg()[0] < 2.5
+        except (OSError, ValueError, StopIteration):
+            return False
 
     def _refresh(self) -> None:
         try:
+            self._collect_retired()
+            if not self._background_allowed():
+                return
             revision = self._classification_revision()
-            data = self._build_index()
-            fingerprint = self._data_fingerprint()
             with self._lock:
-                self._matches = data
-                self._built_at = self.clock()
-                self._fingerprint = fingerprint
-                self._deck_revision = revision
+                source = self._matches
+                previous_revision = self._deck_revision
+            work = self._structural_work
+            if work is None:
+                if source is not None and revision is not None and revision != previous_revision:
+                    self._refresh_decks(source, revision)
+                    return
+                self._label_work = None
+                fingerprint = self._data_fingerprint()
+                if source is not None and fingerprint == self._fingerprint:
+                    self._last_check = self.clock()
+                    return
+                work = dict(source=source, revision=revision, fingerprint=fingerprint,
+                            steps=self._build_index_steps(fingerprint[1], self._by_key))
+                self._structural_work = work
+            deadline = time.monotonic() + self.refresh_budget
+            for _ in range(4):
+                if time.monotonic() >= deadline or not self._background_allowed():
+                    break
+                try:
+                    step = next(work["steps"])
+                    if step is False:
+                        self._next_refresh = self.clock() + 15.0
+                        break
+                except StopIteration as done:
+                    data, top100, metadata = done.value
+                    after_revision = self._classification_revision()
+                    with self._lock:
+                        if self._matches is work["source"]:
+                            if self._matches is not None:
+                                self._retired_indexes.append(self._matches)
+                            self._matches = data
+                            self._top100 = top100
+                            self._total_bytes, self._player_matches, self._by_key = metadata
+                            self._built_at = self.clock()
+                            self._last_check = self._built_at
+                            self._fingerprint = work["fingerprint"]
+                            self._deck_revision = (work["revision"] if after_revision == work["revision"] else None)
+                    self._structural_work = None
+                    break
+        except (sqlite3.Error, OSError) as exc:
+            self._structural_work = None
+            self._next_refresh = self.clock() + 15.0
+            print("[replay-api] background refresh deferred: " + type(exc).__name__, flush=True)
         finally:
             with self._lock:
                 self._refreshing = False
@@ -243,57 +360,111 @@ class ReplayStore:
         finally:
             con.close()
 
-    def _refresh_decks(self) -> bool:
-        """只同步缓存里的卡组名/系列，不重建结构索引；失败时保留旧索引。"""
+    def _load_labels(self, builds, *, deadline: float | None = None) -> tuple[dict, dict]:
+        """Use indexed lookups for referenced builds, never scan the label tables."""
+        codes = sorted({str(build) for build in builds if build})
+        decks: dict[str, str] = {}
+        series: dict[str, list[str]] = {}
+        if not codes:
+            return decks, series
+        con = self._connect()
         try:
-            con = self._connect()
-            try:
-                decks = {str(row["fingerprint"]): str(row["deck_type"] or "")
-                         for row in con.execute("SELECT fingerprint, deck_type FROM stat_builds")}
-                series: dict[str, list[str]] = {}
-                for row in con.execute("SELECT build, series FROM stat_build_series"):
+            if deadline is not None:
+                con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            for offset in range(0, len(codes), 128):
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise sqlite3.OperationalError("refresh budget exhausted")
+                batch = codes[offset:offset + 128]
+                marks = ",".join("?" for _ in batch)
+                for row in con.execute(
+                        "SELECT fingerprint, deck_type FROM stat_builds WHERE fingerprint IN ("
+                        + marks + ")", batch):
+                    decks[str(row["fingerprint"])] = str(row["deck_type"] or "")
+                for row in con.execute(
+                        "SELECT build, series FROM stat_build_series WHERE build IN ("
+                        + marks + ")", batch):
                     series.setdefault(str(row["build"]), []).append(str(row["series"]))
-            finally:
-                con.close()
-        except sqlite3.Error:
-            return False
-        for match in self._matches or []:
-            for game in match["games"]:
-                for view in game["views"]:
-                    build = str(view.get("build") or "")
-                    view["deck"] = decks.get(build, "")
-                    view["series"] = series.get(build, [])
-            match["decks"] = {player: self._player_deck(player, match["games"])
-                              for player in match["players"]}
-        return True
+        finally:
+            con.close()
+        return decks, series
+
+    def _refresh_decks(self, source: list[dict], revision: int) -> None:
+        """Resume bounded batches; publish only a complete, compatible snapshot."""
+        work = self._label_work
+        if work is None or work["source"] is not source or work["revision"] != revision:
+            work = dict(source=source, revision=revision, offset=0, items=[], by_key={})
+            self._label_work = work
+        deadline = time.monotonic() + self.refresh_budget
+        batches = 0
+        while work["offset"] < len(source) and batches < 4 and time.monotonic() < deadline:
+            if not self._background_allowed():
+                return
+            batch = source[work["offset"]:work["offset"] + self.label_batch_size]
+            builds = {view.get("build") for match in batch for game in match["games"]
+                      for view in game["views"]}
+            decks, series = self._load_labels(builds, deadline=deadline)
+            ready = []
+            for match in batch:
+                games = []
+                for game in match["games"]:
+                    views = []
+                    for view in game["views"]:
+                        build = str(view.get("build") or "")
+                        deck, labels = decks.get(build, ""), series.get(build, [])
+                        views.append(view if view["deck"] == deck and view["series"] == labels
+                                     else dict(view, deck=deck, series=labels))
+                    games.append(game if all(a is b for a, b in zip(views, game["views"]))
+                                 else dict(game, views=views))
+                unchanged = all(a is b for a, b in zip(games, match["games"]))
+                ready.append(match if unchanged else dict(match, games=games, decks={
+                    player: self._player_deck(player, games) for player in match["players"]}))
+            work["items"].extend(ready)
+            work["by_key"].update((item["key"], item) for item in ready)
+            work["offset"] += len(batch)
+            batches += 1
+        if work["offset"] != len(source):
+            return
+        if self._classification_revision() != revision:
+            self._label_work = None
+            return
+        with self._lock:
+            if self._matches is source:
+                self._retired_indexes.append(source)
+                self._matches = work["items"]
+                self._by_key = work["by_key"]
+                self._deck_revision = revision
+                self._label_work = None
 
     # ---- session 补全（replay_sessions 从 11-04 起没有新数据） ----------
-    def _ledger_sessions(self) -> dict[str, tuple]:
-        """上传账本 data/watch-upload-sessions.sqlite3 的 digest -> (session, game_no)。"""
-        now = self.clock()
-        if self._ledger and now - self._ledger_at < self.index_ttl:
-            return self._ledger
-        data: dict[str, tuple] = {}
+    def _ledger_sessions(self, digests) -> dict[str, tuple]:
+        """Read the current batch using uploads' existing digest/job primary key."""
+        codes = sorted(set(digests))
+        data = {}
+        if not codes:
+            return data
         try:
             uri = "file:%s?mode=ro" % quote(self.ledger_path.as_posix(), safe="/:")
-            con = sqlite3.connect(uri, uri=True, timeout=10.0)
+            con = sqlite3.connect(uri, uri=True, timeout=10.0, isolation_level=None)
             try:
-                for digest, capture in con.execute("SELECT digest, capture FROM uploads"):
-                    if not capture:
-                        continue
-                    try:
-                        payload = json.loads(capture)
-                    except (TypeError, ValueError):
-                        continue
-                    session = str(payload.get("session_id") or "").strip()
-                    if session and not session.startswith("prefix:"):
-                        data[str(digest)] = (session, int(payload.get("game_no") or 0))
+                for offset in range(0, len(codes), 128):
+                    batch = codes[offset:offset + 128]
+                    marks = ",".join("?" for _ in batch)
+                    rows = con.execute("SELECT digest, capture FROM uploads WHERE digest IN ("
+                                       + marks + ") ORDER BY rowid", batch)
+                    for digest, capture in rows:
+                        if not capture:
+                            continue
+                        try:
+                            payload = json.loads(capture)
+                            session = str(payload.get("session_id") or "").strip()
+                            if session and not session.startswith("prefix:"):
+                                data[str(digest)] = (session, int(payload.get("game_no") or 0))
+                        except (TypeError, ValueError):
+                            continue
             finally:
                 con.close()
         except sqlite3.Error:
-            data = {}
-        self._ledger = data
-        self._ledger_at = now
+            return {}
         return data
 
     def _evidence_session(self, path: Path | None, digest: str) -> tuple[str, int] | None:
@@ -326,93 +497,126 @@ class ReplayStore:
         return found
 
     def _build_index(self) -> list[dict]:
+        fingerprint = self._data_fingerprint()
+        steps = self._build_index_steps(fingerprint[1], {})
+        while True:
+            try:
+                if next(steps) is False:
+                    self._next_refresh = self.clock() + 15.0
+                    raise BusyError("index source temporarily unavailable")
+                time.sleep(0)
+            except StopIteration as done:
+                items, self._top100, metadata = done.value
+                self._total_bytes, self._player_matches, self._by_key = metadata
+                self._fingerprint = fingerprint
+                return items
+
+    def _read_index_batch(self, cursor, max_id):
         con = self._connect()
         try:
             game_rows = con.execute(
-                """SELECT r.id, r.digest, r.rel_path, r.players_json, r.recorded_at,
-                          s.session_id, s.game_no
-                   FROM replays r LEFT JOIN replay_sessions s ON s.replay_id = r.id"""
-            ).fetchall()
-            view_rows = con.execute(
-                "SELECT digest, player, player_index, build, outcome, first_player FROM stat_views"
-            ).fetchall()
-            build_rows = con.execute("SELECT fingerprint, deck_type FROM stat_builds").fetchall()
-            series_rows = con.execute("SELECT build, series FROM stat_build_series").fetchall()
-            try:
-                top100_rows = con.execute("SELECT player FROM stat_current_top100").fetchall()
-            except sqlite3.Error:  # 名单表缺失时按“无人上榜”处理，不影响其它筛选
-                top100_rows = []
+                "SELECT r.id, r.digest, r.rel_path, r.players_json, r.recorded_at, s.session_id, s.game_no "
+                "FROM replays r LEFT JOIN replay_sessions s ON s.replay_id=r.id "
+                "WHERE r.id>? AND r.id<=? ORDER BY r.id LIMIT ?",
+                (cursor, max_id, self.structural_batch_size)).fetchall()
+            digests = sorted({str(row["digest"]) for row in game_rows})
+            view_rows = []
+            for offset in range(0, len(digests), 128):
+                batch = digests[offset:offset + 128]
+                marks = ",".join("?" for _ in batch)
+                view_rows.extend(con.execute(
+                    "SELECT digest, player, player_index, build, outcome, first_player "
+                    "FROM stat_views WHERE digest IN (" + marks + ") ORDER BY rowid", batch).fetchall())
         finally:
             con.close()
-        self._top100 = frozenset(str(row["player"]).strip() for row in top100_rows
-                                 if str(row["player"]).strip())
+        return game_rows, view_rows
 
-        decks = {row["fingerprint"]: str(row["deck_type"] or "") for row in build_rows}
-        series: dict[str, list[str]] = {}
-        for row in series_rows:
-            series.setdefault(row["build"], []).append(str(row["series"]))
-        views: dict[str, list[dict]] = {}
-        for row in view_rows:
-            build = str(row["build"] or "")
-            views.setdefault(row["digest"], []).append(dict(
-                player=str(row["player"] or "").strip(),
-                outcome=str(row["outcome"] or ""),
-                build=build,
-                deck=decks.get(build, "") or "",
-                series=series.get(build) or [],
-            ))
-
-        ledger = self._ledger_sessions()
-        grouped: dict[str, dict] = {}
-        for row in game_rows:
-            digest = str(row["digest"])
-            session = str(row["session_id"] or "").strip()
-            game_no = int(row["game_no"] or 0)
-            path = self.safe_path(row["rel_path"])
-            if not session or session.startswith("prefix:"):
-                fallback = ledger.get(digest) or self._evidence_session(path, digest)
-                if fallback and fallback[0]:
-                    session, game_no = fallback
-            key = "s:" + session if session and not session.startswith("prefix:") else "d:" + digest
-            match = grouped.get(key)
-            if match is None:
-                players: list[str] = []
-                try:
-                    raw = json.loads(row["players_json"] or "[]")
-                    if isinstance(raw, list):
-                        players = self._unique_names(str(item) for item in raw)
-                except (TypeError, ValueError):
-                    players = []
-                match = grouped[key] = dict(key=key, session=session, players=players,
-                                            games={}, start=float(row["recorded_at"] or 0.0),
-                                            end=float(row["recorded_at"] or 0.0))
-            game = match["games"].get(digest)
-            started = float(row["recorded_at"] or 0.0)
-            match["start"] = min(match["start"], started) if match["start"] else started
-            match["end"] = max(match["end"], started)
-            if game is None:
-                size = None
-                if path is not None:
+    def _build_index_steps(self, max_id, previous):
+        con = self._connect()
+        try:
+            try:
+                rows = con.execute("SELECT player FROM stat_current_top100").fetchall()
+            except sqlite3.Error:
+                rows = []
+        finally:
+            con.close()
+        top100 = frozenset(str(row["player"]).strip() for row in rows if str(row["player"]).strip())
+        grouped = {}
+        cursor = 0
+        while cursor < max_id:
+            try:
+                game_rows, view_rows = self._read_index_batch(cursor, max_id)
+                if not game_rows:
+                    break
+                digests = sorted({str(row["digest"]) for row in game_rows})
+                decks, series = self._load_labels(row["build"] for row in view_rows)
+            except (sqlite3.Error, OSError) as exc:
+                print("[replay-api] structural batch deferred: " + type(exc).__name__, flush=True)
+                yield False
+                continue
+            views = {}
+            for row in view_rows:
+                build = str(row["build"] or "")
+                views.setdefault(row["digest"], []).append(dict(
+                    player=str(row["player"] or "").strip(), outcome=str(row["outcome"] or ""),
+                    build=build, deck=decks.get(build, "") or "", series=series.get(build) or []))
+            ledger = self._ledger_sessions(digests)
+            for row in game_rows:
+                digest = str(row["digest"])
+                session = str(row["session_id"] or "").strip()
+                game_no = int(row["game_no"] or 0)
+                path = self.safe_path(row["rel_path"])
+                if not session or session.startswith("prefix:"):
+                    fallback = ledger.get(digest) or self._evidence_session(path, digest)
+                    if fallback and fallback[0]:
+                        session, game_no = fallback
+                key = "s:" + session if session and not session.startswith("prefix:") else "d:" + digest
+                match = grouped.get(key)
+                if match is None:
+                    players: list[str] = []
                     try:
-                        if path.is_file():
-                            size = path.stat().st_size
-                    except OSError:
-                        size = None
-                game = match["games"][digest] = dict(
-                    id=int(row["id"]), digest=digest,
-                    name=Path(str(row["rel_path"] or "")).name,
-                    path=row["rel_path"], game_no=game_no,
-                    recorded_at=started, size=size, evidence=False,
-                )
-                if path is not None:
-                    game["evidence"] = self.evidence_path(path) is not None
+                        raw = json.loads(row["players_json"] or "[]")
+                        if isinstance(raw, list):
+                            players = self._unique_names(str(item) for item in raw)
+                    except (TypeError, ValueError):
+                        players = []
+                    match = grouped[key] = dict(key=key, session=session, players=players,
+                                                games={}, start=float(row["recorded_at"] or 0.0),
+                                                end=float(row["recorded_at"] or 0.0))
+                game = match["games"].get(digest)
+                started = float(row["recorded_at"] or 0.0)
+                match["start"] = min(match["start"], started) if match["start"] else started
+                match["end"] = max(match["end"], started)
+                if game is None:
+                    size = None
+                    if path is not None:
+                        try:
+                            if path.is_file():
+                                size = path.stat().st_size
+                        except OSError:
+                            size = None
+                    game = match["games"][digest] = dict(
+                        id=int(row["id"]), digest=digest,
+                        name=Path(str(row["rel_path"] or "")).name,
+                        path=row["rel_path"], game_no=game_no,
+                        recorded_at=started, size=size, evidence=False,
+                    )
+                    if path is not None:
+                        game["evidence"] = self.evidence_path(path) is not None
+                    game["views"] = views.get(digest) or []
+                    before = previous.get(key)
+                    if before is not None:
+                        old_game = next((item for item in before["games"] if item["digest"] == digest), None)
+                        if old_game == game:
+                            match["games"][digest] = old_game
+
+            cursor = int(game_rows[-1]["id"])
+            yield None
 
         matches: list[dict] = []
-        for match in grouped.values():
+        for position, match in enumerate(grouped.values()):
             games = sorted(match["games"].values(),
                            key=lambda g: (g["game_no"] or 999, g["recorded_at"]))
-            for game in games:
-                game["views"] = views.get(game["digest"]) or []
             players = self._merge_players(match["players"], games)
             decks = {}
             for player in players:
@@ -432,9 +636,12 @@ class ReplayStore:
                 game_count=len(games),
             )
             match.pop("games_dict", None)
-            matches.append(match)
+            before = previous.get(match["key"])
+            matches.append(before if before == match else match)
+            if position % self.structural_batch_size == self.structural_batch_size - 1:
+                yield None
         matches.sort(key=lambda item: item["end"], reverse=True)
-        return matches
+        return matches, top100, self._index_metadata(matches)
 
     @staticmethod
     def _clean_name(value) -> str:
@@ -508,44 +715,52 @@ class ReplayStore:
         opp_deck_needle = str(opponent_deck or "").strip().lower()
         want_self = str(self_rank or "all").strip() == "100"
         want_opponent = str(opponent_rank or "all").strip() == "100"
-        top100 = self._top100
-        items = []
-        for match in self.matches():
-            if start and match["end"] < start:
-                continue
-            if end and match["start"] > end:
-                continue
-            players = match["players"]
-            me = None
-            if needle:
-                me = next((name for name in players if needle in name.lower()), None)
-                if me is None:
+        index, index_bytes, top100 = self.matches(
+            with_total_bytes=True, players=(needle, opp_needle), with_rank_scope=True)
+        filtered = any((needle, opp_needle, deck_needle, self_deck_needle,
+                        opp_deck_needle, start, end, want_self, want_opponent))
+        if not filtered:
+            # Pagination must not fault the entire dormant replay index into RAM.
+            items = index
+            total_bytes = index_bytes
+        else:
+            items = []
+            for match in index:
+                if start and match["end"] < start:
                     continue
-            other = None
-            if opp_needle:
-                other = next((name for name in players
-                              if name != me and opp_needle in name.lower()), None)
-                if other is None:
+                if end and match["start"] > end:
                     continue
-            if deck_needle and not any(deck_needle in (value or "").lower()
-                                       for value in match["decks"].values()):
-                continue
-            if self_deck_needle or opp_deck_needle or want_self or want_opponent:
-                self_name = me if me is not None else (players[0] if players else "")
-                opponent_name = other if other is not None else \
-                    next((name for name in players if name != self_name), "")
-                if self_deck_needle and self_deck_needle not in \
-                        (match["decks"].get(self_name) or "").lower():
+                players = match["players"]
+                me = None
+                if needle:
+                    me = next((name for name in players if needle in name.lower()), None)
+                    if me is None:
+                        continue
+                other = None
+                if opp_needle:
+                    other = next((name for name in players
+                                  if name != me and opp_needle in name.lower()), None)
+                    if other is None:
+                        continue
+                if deck_needle and not any(deck_needle in (value or "").lower()
+                                           for value in match["decks"].values()):
                     continue
-                if opp_deck_needle and opp_deck_needle not in \
-                        (match["decks"].get(opponent_name) or "").lower():
-                    continue
-                if want_self and self_name not in top100:
-                    continue
-                if want_opponent and opponent_name not in top100:
-                    continue
-            items.append(match)
-        total_bytes = sum(item["bytes"] for item in items)
+                if self_deck_needle or opp_deck_needle or want_self or want_opponent:
+                    self_name = me if me is not None else (players[0] if players else "")
+                    opponent_name = other if other is not None else \
+                        next((name for name in players if name != self_name), "")
+                    if self_deck_needle and self_deck_needle not in \
+                            (match["decks"].get(self_name) or "").lower():
+                        continue
+                    if opp_deck_needle and opp_deck_needle not in \
+                            (match["decks"].get(opponent_name) or "").lower():
+                        continue
+                    if want_self and self_name not in top100:
+                        continue
+                    if want_opponent and opponent_name not in top100:
+                        continue
+                items.append(match)
+            total_bytes = sum(item["bytes"] for item in items)
         total = len(items)
         offset = (page - 1) * size
         return dict(page=page, page_size=size, total=total, total_bytes=total_bytes,
@@ -791,6 +1006,8 @@ class ReplayApp:
             raise ValueError("bad_range")
         page = self._int(params.get("page"), 1)
         page_size = self._int(params.get("page_size"), DEFAULT_PAGE)
+        if self.store._matches is None:
+            raise BusyError("warming")
         if not self._search_slots.acquire(timeout=5):
             raise BusyError("busy")
         try:
@@ -1111,6 +1328,7 @@ class ReplayApiServer:
         self.httpd.daemon_threads = True
         self.httpd.app = self.app  # type: ignore[attr-defined]
         self._thread: threading.Thread | None = None
+        self._maintenance_stop = threading.Event()
 
     @property
     def port(self) -> int:
@@ -1132,11 +1350,19 @@ class ReplayApiServer:
         except Exception as exc:  # 预热失败不影响服务，首个请求会再试
             self.log("[录像库] 预热失败：%s" % type(exc).__name__)
 
+        while not self._maintenance_stop.wait(2.0):
+            try:
+                self.store._collect_retired()
+                self.store.matches()
+            except Exception as exc:
+                self.log("[replay-api] index maintenance deferred: " + type(exc).__name__)
+
     def start_background(self) -> None:
         self._thread = threading.Thread(target=self.serve_forever, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
+        self._maintenance_stop.set()
         try:
             self.httpd.shutdown()
         except Exception:
