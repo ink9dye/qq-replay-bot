@@ -12,6 +12,9 @@
     "matrix-cache-reuse.json"
   ],
   "limitations": "Historical 7096/7288 delta not fully attributed; real sample opening facts unknown, controlled nonzero opening evidence is synthetic.",
-  "quota_week_used": 66,
-  "five_hour_window_available": false
+  "quota_week_used": 67,
+  "five_hour_window_available": false,
+  "business_commit": "516723c064cb5f708bcc30cc7fe91ad2ea5da108",
+  "push_target": "origin master",
+  "pushed": true
 }
