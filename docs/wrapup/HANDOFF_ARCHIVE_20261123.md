@@ -6244,3 +6244,9 @@ QQ继续NapCat，SnowLuma仅备用，未批准迁移；不花钱、不操作认�
 - 改动仅前端：`deckFilter` 增加 `onExclude` 钩子，`deckBatch` 在开启排除60时从已选集合移除 `60` 开头名字并重绘；`summary()` 显示时剔除被排除的 60 名字；卡片统计页脚本版本升到 `20261130no60`。统计口径、取数、缓存未改。
 - 验证：两 JS `node --check`（v24.21.0）通过；线上 8788 静态资源与页面版本引用已确认为新内容；8787/8788 健康 200，三服务 active；未重启任何服务。浏览器需 Ctrl+F5（或重开页面）加载新脚本。
 - LF SHA16：`statistics_autocomplete 0aa111a8a6c76f4d`、`statistics_cards_report af448f1a69a1dc24`、`statistics_cards_report.html c770d9f6ade931d6`；备份 `data/config-backups/no60-display-20261130-1344/`。回滚恢复三文件即可，无需重启。
+
+### 2026-11-30 14:00 卡报快照刷新与阻塞保护
+
+- 按维护者授权修改、部署、上传 master；仅重启 Web。修复快照状态缺字段与刷新兼容性校验，重报表单槽/独立锁、轻查询独立有界队列，保留双方排除60、同条件合并与按需落盘；详见现行网页观测专题。
+- 验证：相关后端15项、新前端状态2项及语法通过；旧JS夹具5项在生产基线同样失败。一次HTTP验收五类条件均200、资格及事实快照均命中、重复条件复用落盘结果；默认全卡首次仍约30秒。三服务active、健康200；后台自然刷新待观测。
+- 回滚：`data/config-backups/report-reuse-20261130-140055/` 七文件恢复后仅重启Web。LF SHA16：portal `fc7d9423925896d5`、refresh `f581b43679fa3988`、eligible `c5347835428a4d05`。额度周已用32%；维护者再次要求不反复跑用例，已补AGENTS，后续引用已通过结果。

@@ -103,7 +103,7 @@
 | 卡组命名管理 | `/statistics/deck-naming` | 唯一写接口 | [06](06_web.md) §6 |
 | 设备看板 | `/statistics/devices` | `bot/device_dashboard.py` | [01](01_capture.md) §7 |
 | 小世界路径 | `/statistics/small-world` | `bot/small_world.py` + 前端 JS | [08](08_replay_library.md) §5 |
-| QQ 命令全套 | 群/私聊 | `bot/qq.py` + `bot/service.py` | [07](07_qq.md) §3 |
+| QQ 命令全套（逻辑/帮助/回复/样例） | 群/私聊 | `bot/qq.py` + `bot/service.py` | [07](07_qq.md) §3 |
 | 前百饼图出图 | QQ `前百饼图` | `statistics_pie_image` → `top100_pie` | [07](07_qq.md) §6 |
 | 订阅推送 | QQ `订阅` | `subscriptions` / `notifications` | [07](07_qq.md) §7 |
 | 录像库 API | PC/安卓客户端 | `bot/replay_api.py`（8792） | [08](08_replay_library.md) §2 |
