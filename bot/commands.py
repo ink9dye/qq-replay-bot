@@ -294,6 +294,9 @@ def parse_command(text: str, *, now: Optional[datetime] = None) -> dict:
         keyword = " ".join(rest).strip()
         if not keyword:
             return {"op": "error", "message": "格式：前百构筑 卡组关键词，或 前百构筑 名次"}
+        explicit_deck = re.fullmatch(r"([0-9]+)卡组", keyword)
+        if explicit_deck:
+            return {"op": "top100_deck", "keyword": explicit_deck[1]}
         if keyword.isdigit():
             rank = int(keyword)
             if not 1 <= rank <= 100:

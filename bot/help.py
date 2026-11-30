@@ -50,7 +50,7 @@ DETAILS = {
         ('使用量', '看前百玩家的单卡投入量', '使用量 灰流丽'),
         ('单卡流向', '看带了这张卡的卡组分布', '单卡流向 灰流丽'),
         ('单卡胜率', '看实际使用与起始手牌含有的胜率', '单卡胜率 灰流丽'),
-        ('前百构筑', '按名次或卡组关键词查构筑', '前百构筑 21」「前百构筑 闪刀'),
+        ('前百构筑', '按名次或卡组关键词查构筑', '前百构筑 21」「前百构筑 闪刀」「前百构筑 60卡组'),
         ('OCG饼图', '看最新 RoTK 赛事环境', 'OCG饼图'),
     ),
     '查卡': (
@@ -80,7 +80,7 @@ def detail(category):
     previous_month = (datetime.now(BEIJING).replace(day=1) - timedelta(days=1)).month
     return '\n'.join([f'【{category}】', *(
         f'{command}：{description}。例「{example.format(previous_month=previous_month)}」'
-        + ('\n数字同时可以表示名次并匹配卡组名时，回复1或2选择' if command == '前百构筑' else '')
+        + ('\n数字同时可以表示名次并匹配卡组名时，回复1或2选择；数字后加“卡组”则直接按该数字关键词查询' if command == '前百构筑' else '')
         for command, description, example in DETAILS[category]
     )])
 

@@ -1,0 +1,40 @@
+{
+  "backup": "/opt/ygobot/data/config-backups/qq-explicit-deck-20261130-175702",
+  "before": {
+    "ygo-qq": {
+      "MainPID": "1734375",
+      "ActiveState": "active"
+    },
+    "ygo-web": {
+      "MainPID": "1706473",
+      "ActiveState": "active"
+    },
+    "ygo-collector": {
+      "MainPID": "1646995",
+      "ActiveState": "active"
+    }
+  },
+  "after": {
+    "ygo-qq": {
+      "MainPID": "1736722",
+      "ActiveState": "active"
+    },
+    "ygo-web": {
+      "MainPID": "1706473",
+      "ActiveState": "active"
+    },
+    "ygo-collector": {
+      "MainPID": "1646995",
+      "ActiveState": "active"
+    }
+  },
+  "qq_state": "online",
+  "qq_commands_inflight": 0,
+  "health": 200,
+  "sha": {
+    "bot/commands.py": "e5cb10534602fa0c71a71c3262dcaf2f713e2f2b2183ebd4570f83140fd6c7b0",
+    "bot/help.py": "a07fd5f1fe5d2b28f3b51b8e81b00548b2e0d6b3968718bdbade4f12444bbe56"
+  },
+  "snapshot_format": "unchanged",
+  "scope": "QQ explicit numeric deck keyword alias; other services and rules unchanged"
+}

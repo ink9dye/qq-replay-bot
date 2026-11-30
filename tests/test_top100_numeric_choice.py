@@ -34,6 +34,17 @@ class NumericChoiceTests(unittest.TestCase):
         s.qq = SimpleNamespace(send_private=AsyncMock(return_value=True),
                                send_private_forward=AsyncMock(return_value=True))
 
+    def test_explicit_numeric_deck_suffix_routes_to_the_existing_keyword_query(self):
+        self.assertEqual(parse_command('前百构筑 60卡组'), dict(op='top100_deck', keyword='60'))
+        s = self.service
+        s._top100_deck_hits.return_value = [(21, '甲', '60烙印'), (39, '乙', '60割草烙印')]
+        reply = s.handle_text('u', '前百构筑 60卡组')
+        s._top100_deck_hits.assert_called_once_with('60')
+        s._top100_rank_build_text.assert_not_called()
+        self.assertIn('卡组名包含「60」', reply)
+        self.assertNotIn('想查哪一种', reply)
+        self.assertIn('前百构筑 60卡组', help_text.detail('前百'))
+
     def test_unmatched_number_keeps_rank_and_outside_range_keeps_parser_error(self):
         self.assertEqual(self.service.handle_text('u', '前百构筑 21'), 'rank:21')
         self.service._top100_rank_build_text.assert_called_once_with('u', 21)
