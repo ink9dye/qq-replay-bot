@@ -432,6 +432,10 @@ async function loadGroups() {
       await waitForRetry(delay, signal);
     }
     if (state.groupsController !== controller) return;
+    if (groups.self_range !== $('self_range').value ||
+        groups.opponent_range !== $('opponent_range').value) {
+      throw Error('Candidate scope does not match the selected ranges');
+    }
     fillDatalist('deck-list', Array.isArray(groups.deck) ? groups.deck : []);
     fillDatalist('opdeck-list', Array.isArray(groups.opponent) ? groups.opponent : []);
     const saved = groups._query_refresh?.saved_at;
@@ -453,7 +457,13 @@ async function loadGroups() {
 }
 
 for (const id of ['deck','opdeck']) $(id).addEventListener('focus', loadGroups);
-for (const id of ['self_range','opponent_range']) $(id).addEventListener('change', resetGroupOptions);
+for (const id of ['self_range','opponent_range']) $(id).addEventListener('change', () => {
+  resetGroupOptions();
+  for (const side of ['deck', 'opdeck']) {
+    deckPicks[side].clear();
+    deckBatches[side].restore([], true);
+  }
+});
 
 /* ---------- 结果渲染 ---------- */
 

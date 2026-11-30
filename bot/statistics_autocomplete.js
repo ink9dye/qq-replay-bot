@@ -194,7 +194,13 @@
         return;
       }
       if (matches.length > 100) {
-        batch('匹配超过 100 个，请缩小关键词。');
+        // Keep one contains condition instead of expanding past the API's
+        // explicit-name limit. Ranking is applied by the report before matching.
+        picks.clear();
+        expanded = false;
+        exact = false;
+        render();
+        batch('当前范围内匹配 ' + matches.length + ' 个历史卡组名，已保留关键词筛选，点查询生效。');
         return;
       }
       picks.clear();
