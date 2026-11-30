@@ -466,8 +466,11 @@ function summary(data) {
   const parts = [];
   if (f.deck_no60) parts.push('我方排除60卡组');
   if (f.opponent_no60) parts.push('对手排除60卡组');
-  if (f.deck && f.deck.length) parts.push('我方卡组 ' + f.deck.join('、'));
-  if (f.opponent && f.opponent.length) parts.push('对手卡组 ' + f.opponent.join('、'));
+  const without60 = (names, excluded) => (names || []).filter(name => !(excluded && String(name).startsWith('60')));
+  const deckNames = without60(f.deck, f.deck_no60);
+  const opponentNames = without60(f.opponent, f.opponent_no60);
+  if (deckNames.length) parts.push('我方卡组 ' + deckNames.join('、'));
+  if (opponentNames.length) parts.push('对手卡组 ' + opponentNames.join('、'));
   const phaseLabels = { main_first: '主卡局先攻', main_second: '主卡局后攻',
                         side_first: 'Side局先攻', side_second: 'Side局后攻' };
   if (f.phase && f.phase.length) parts.push('局面 ' + f.phase.map((x) => phaseLabels[x] || x).join('、'));

@@ -164,7 +164,9 @@ def status(database, name=FILE_NAME):
     return dict(built_at=meta.get('built_at'), scope=meta.get('scope'),
                 internal_only=meta.get('internal_only'), views=meta.get('views'),
                 build_seconds=meta.get('build_seconds'), revision=meta.get('revision'),
-                bytes=target.stat().st_size)
+                bytes=target.stat().st_size,
+                quality_enabled=meta.get('quality_enabled'),
+                has_card_sets=meta.get('has_card_sets'))
 
 
 def age_seconds(database, now, name=FILE_NAME):
@@ -278,7 +280,7 @@ def _quality_enabled():
         return False
 
 
-def _load_from(db, now, filters, catalog=None, name=FILE_NAME):
+def _load_from(db, now, filters, catalog=None, name=FILE_NAME, *, metadata_only=False):
     """返回快照内容或 None；任何不兼容都当作未命中，绝不混用两个口径。"""
     from .statistics_rank_scope import current
     from .web_perf_metrics import add_metric
@@ -347,6 +349,8 @@ def _load_from(db, now, filters, catalog=None, name=FILE_NAME):
         drift = _drift(meta, anchors, catalog)
         if drift is None:
             return reject('drift')
+        if metadata_only:
+            return meta
         rows = _blob(conn, 'rows')
         opponents = _blob(conn, 'opponents') if meta.get('has_opponents') else None
         card_sets = _blob(conn, 'card_sets') if meta.get('has_card_sets') else None

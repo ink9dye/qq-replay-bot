@@ -203,6 +203,26 @@ def parse_scope(value):
     return own, opponent or 'all'
 
 
+def snapshot_compatible(database, now, scope, internal, name):
+    """Use the request reader's metadata checks before skipping a fresh snapshot."""
+    from contextlib import closing
+    from bot import eligible_snapshot
+    from bot.card_series import reference
+    from bot.card_statistics import Filters
+    from bot.statistics_rank_scope import population_scope
+    try:
+        with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True,
+                                     timeout=1)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN')
+            with population_scope(*scope):
+                return eligible_snapshot._load_from(
+                    db, now, Filters(internal_only=internal), reference(db), name,
+                    metadata_only=True) is not None
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', default='/opt/ygobot/config.json')
@@ -257,6 +277,9 @@ def main():
                   and bool(state.get('quality_enabled')) == bool(quality.get('enabled'))
                   and (args.scope != ('200', '200') or bool(args.internal)
                        or bool(state.get('has_card_sets'))))
+    if compatible:
+        compatible = snapshot_compatible(data_dir / 'bot.sqlite3', args.now or time.time(),
+                                         args.scope, bool(args.internal), snapshot_name)
 
     if not args.force:
         pause = pause_reason()

@@ -16,6 +16,8 @@ MAX_BYTES = 64 * 1024 * 1024
 MAX_AGE = 1800
 COOLDOWN = 30
 JOB_TIMEOUT_SECONDS = 300
+HEAVY_KINDS = frozenset(('card-report', 'cards-extra', 'card-table', 'matrix',
+                         'recordings', 'roster', 'group-list'))
 QUERY_DEADLINE = ContextVar('statistics_query_deadline', default=None)
 
 
@@ -31,9 +33,12 @@ class QueryRefresh:
         self.log=Path(database).parent/'logs'/'statistics-query-timings.jsonl'
         self.lock=threading.Lock();self.items=OrderedDict();self.pending={};self.errors=OrderedDict()
         self.jobs=queue.Queue(maxsize=8)
+        self.light_jobs=queue.Queue(maxsize=2)
         self.durations=OrderedDict()
         self.job_states = {}
         threading.Thread(target=self._worker,name='statistics-refresh',daemon=True).start()
+        threading.Thread(target=self._worker,args=(self.light_jobs,),
+                         name='statistics-refresh-light',daemon=True).start()
 
     def _path(self,key):
         name=hashlib.sha256(json.dumps(key,ensure_ascii=False).encode()).hexdigest()
@@ -136,7 +141,8 @@ class QueryRefresh:
                 event = threading.Event()
                 job_id = uuid4().hex
                 try:
-                    self.jobs.put_nowait((key, compute, version, event, time.monotonic(), job_id))
+                    jobs = self.jobs if key[0] in HEAVY_KINDS else self.light_jobs
+                    jobs.put_nowait((key, compute, version, event, time.monotonic(), job_id))
                     self.pending[key] = (event, job_id)
                     self.job_states[key] = dict(enqueued=time.monotonic(), started=None)
                     outcome = 'pending'
@@ -191,9 +197,10 @@ class QueryRefresh:
                 if i>=MAX_KEYS or total>MAX_BYTES or time.time()-p.stat().st_mtime>age_limit:p.unlink(missing_ok=True)
         except OSError:pass
 
-    def _worker(self):
+    def _worker(self, jobs=None):
+        jobs = self.jobs if jobs is None else jobs
         while True:
-            key, compute, version, event, enqueued, job_id = self.jobs.get()
+            key, compute, version, event, enqueued, job_id = jobs.get()
             started = time.monotonic()
             status = 500
             outcome = 'failed'
@@ -261,6 +268,6 @@ class QueryRefresh:
                     with self.log.open('a',encoding='utf8') as f:f.write(json.dumps(dict(
                         at=time.time(),kind=key[0],status=status,elapsed_ms=round((time.monotonic()-started)*1000),**metrics))+'\n')
                 except OSError:pass
-                self.jobs.task_done()
+                jobs.task_done()
                 QUERY_DEADLINE.reset(deadline_token)
                 context.__exit__(None,None,None)

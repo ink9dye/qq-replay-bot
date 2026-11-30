@@ -151,6 +151,7 @@ class StatisticsPortal:
         self._build_lock=ObservedQueryLock()
         self._side_recent_lock=ObservedQueryLock()
         self._player_search_lock=ObservedQueryLock()
+        self._report_lock=ObservedQueryLock()
         self._refresh=None
         if background:
             from .statistics_refresh import QueryRefresh
@@ -1101,7 +1102,10 @@ class StatisticsPortal:
             except OSError:hit=None
             if hit is not None:return hit
         from .web_perf_metrics import acquire_query_lock
-        gate=self._side_recent_lock if key and key[0] in ('query-side-plan','side-recent') else self._query_compute_lock
+        from .statistics_refresh import HEAVY_KINDS
+        gate = (self._side_recent_lock if key and key[0] in ('query-side-plan','side-recent')
+                else self._report_lock if key and key[0] in HEAVY_KINDS
+                else self._query_compute_lock)
         if not acquire_query_lock(gate,timeout=QUERY_WAIT_SECONDS,task=lock_task or (key[0] if key else 'other')):
             # The owner may have finished just as our wait expired.
             hit=None if force or card_summary else self._query_cache_hit(key,ttl,stamp_seconds)

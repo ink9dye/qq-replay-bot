@@ -161,7 +161,8 @@
         let payload;
         try { payload = await response.clone().json(); } catch (_) {}
         if (payload && payload.code === 'query_timeout') {
-          const message = payload.error || '本次查询已超时，请稍后查询或缩小筛选范围。';
+          const message = (payload.error || '本次查询已超时，请稍后查询或缩小筛选范围。') +
+            ' 本次筛选尚未完成，页面已有表格仍为上次成功结果。';
           statusText(message);
           notice(message);
           throw new Error(message);
@@ -169,7 +170,7 @@
         if (payload && ['query_busy', 'resource_busy'].includes(payload.code)) {
           if (Date.now() >= deadline) {
             const message = '统计等待已结束（已等待 ' + Math.round((Date.now() - started) / 1000) +
-              ' 秒）。后台受理的任务完成后会保存结果，请稍后查询或缩小筛选范围。';
+              ' 秒）。后台受理的任务完成后会保存结果，请稍后查询或缩小筛选范围。页面已有表格仍为上次成功结果。';
             statusText(message);
             notice(message);
             throw new Error(message);

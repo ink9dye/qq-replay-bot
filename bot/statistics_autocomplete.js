@@ -120,6 +120,7 @@
     no60.textContent = '排除 60 卡组';
     const setExcluded = value => {
       no60.setAttribute('aria-pressed', String(value));
+      if (options.onExclude) options.onExclude(value);
     };
     setExcluded(false);
     const control = attach(input, {
@@ -208,6 +209,14 @@
       if (picks.size >= 100 && !picks.has(name)) return;
       picks.add(name);
       input.value = '';
+      render();
+    }, onExclude: value => {
+      if (!value) return;
+      let removed = 0;
+      for (const name of [...picks]) {
+        if (typeof name === 'string' && name.startsWith('60')) { picks.delete(name); removed++; }
+      }
+      if (!removed) return;
       render();
     }});
     const clear = document.createElement('button');
