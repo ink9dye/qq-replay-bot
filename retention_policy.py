@@ -1,8 +1,28 @@
 """录像、卡组、解析和查询共用的保留期；分享令牌有效期另行管理。"""
+import time
 from pathlib import Path
 
 RETENTION_DAYS = 28
 RETENTION_SECONDS = RETENTION_DAYS * 24 * 3600
+
+# 每日批量清理排在预存之前：03:50 清完，04:08 起卡报等预存才读库。
+DAILY_SWEEP_HOUR = 3
+DAILY_SWEEP_MINUTE = 50
+
+
+def next_daily_sweep(now, hour=DAILY_SWEEP_HOUR, minute=DAILY_SWEEP_MINUTE):
+    """下一次每日批量清理的等待秒数（本地时间）。
+
+    保留期删除、录像/卡组文件清理和到期数据副本合并为每天一批，避免全天
+    零散删除与预存交错；清理窗口因此为 28~29 天，对外查询仍按 28 天过滤。
+    """
+    local = time.localtime(float(now))
+    target = time.mktime((local.tm_year, local.tm_mon, local.tm_mday,
+                          hour, minute, 0, 0, 0, -1))
+    if target <= float(now):
+        target += 86400.0
+    return max(1.0, target - float(now))
+
 
 
 def next_cleanup_delay(now, replay_root, deck_root, replays=()):

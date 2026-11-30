@@ -124,6 +124,30 @@ def excluded_digests(db):
         return excluded
 
 
+def excluded_for_views(db, rows):
+    """Apply the same quality rules to target views without resolving every known game."""
+    if not _ENABLED or not rows:
+        return frozenset()
+    wanted = {row['digest'] for row in rows}
+    from .statistics_match_identity import identity_metadata
+    from .web_perf_metrics import measure
+    try:
+        with measure('build_quality_ms'):
+            with measure('build_quality_unknown_sql_ms'):
+                unknown = {row[0] for row in db.execute(
+                    'SELECT digest FROM stat_views GROUP BY digest '
+                    'HAVING MAX(CASE WHEN outcome IN (?, ?, ?) THEN 1 ELSE 0 END)=0', _KNOWN)}
+            with measure('build_quality_identity_ms'):
+                meta = identity_metadata(db, sorted(wanted | unknown))
+            bad_sessions = {item[0] for digest in unknown if (item := meta.get(digest))
+                            and item[1] > 0 and isinstance(item[0], str) and item[0]}
+            return frozenset(digest for digest in wanted
+                             if not (item := meta.get(digest)) or item[1] <= 0
+                             or digest in unknown or item[0] in bad_sessions)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return frozenset()
+
+
 def stats():
     """Counters from the last computation (diagnostics only)."""
     return dict(_CACHE['stats'])

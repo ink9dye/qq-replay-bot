@@ -40,7 +40,7 @@ def resolve_ranks(db, people, now):
 
 
 def population(db, replay_root, now, player=None, allowed_digests=None, resolve_rank=True,
-               *, include_details=True, latest_details_only=False):
+               *, include_details=True, latest_details_only=False, light_build=False, players=None):
     # 官方名单/录像里的玩家名可能带首尾空格（如 rank 71 “chatLDS ”）；
     # 统一在入口去掉边界空格，SQL 侧用 TRIM 兼容仍带空格的历史记录。
     if player is not None:player=player.strip()
@@ -50,7 +50,9 @@ def population(db, replay_root, now, player=None, allowed_digests=None, resolve_
         catalog=reference(db)
     basis=eligible_views(db,replay_root,now,player=player,check_files=False,series_catalog=catalog,
                          annotate_series=include_details and not latest_details_only,
-                         with_diagnostics=include_details and (player is None or not latest_details_only))
+                         with_diagnostics=include_details and (
+                             (player is None and players is None) or not latest_details_only),
+                         scoped_quality=light_build,players=players)
     if allowed_digests is not None:basis['views']=[r for r in basis['views'] if r['digest'] in allowed_digests]
     from .statistics_population import latest_views
     # Naming uses trimmed display/lookup keys, while SQL and evidence keep the
@@ -59,7 +61,7 @@ def population(db, replay_root, now, player=None, allowed_digests=None, resolve_
     if include_details and latest_details_only and latest:
         from .card_series import annotate
         with measure('build_series_ms'):
-            annotate(db, list(latest.values()), catalog)
+            annotate(db, list(latest.values()), catalog, persist=not light_build)
     metadata=identity_metadata(db,{r['digest'] for r in latest.values()}) if include_details else {}
     people=[]
     for member in basis['roster']['members']:
@@ -74,9 +76,11 @@ def population(db, replay_root, now, player=None, allowed_digests=None, resolve_
                 series=row['series'],series_status=row['series_status'],recorded_at=row['recorded_at'],expires_at=row['expires_at'],
                 observation_kind='confirmed_first_game' if meta and meta[1:]==(1,True) else 'post_side' if meta and meta[1]>1 else 'initial_status_unknown')
         people.append(person)
-    if player is not None and player not in {p['player'] for p in people} and player in latest:
-        row=latest[player];meta=metadata.get(row['digest'])
-        person=dict(player=player,rank=None,points=None,observed=True,deck_type=row['deck_type'])
+    requested = players if players is not None else (player,) if player is not None else ()
+    absent = latest.keys() & set(requested) - {p['player'] for p in people}
+    for name in sorted(absent):
+        row=latest[name];meta=metadata.get(row['digest'])
+        person=dict(player=name,rank=None,points=None,observed=True,deck_type=row['deck_type'])
         if include_details:
             person.update(classification_status=row['classification_status'],series=row['series'],series_status=row['series_status'],
                 recorded_at=row['recorded_at'],expires_at=row['expires_at'],
@@ -91,11 +95,16 @@ def search_players(db,replay_root,now,text):
     if not text or len(text)>128:raise ValueError('invalid_search')
     needle=text.casefold()
     names={r[0]for r in db.execute('SELECT player FROM stat_current_top100 UNION SELECT player FROM subscriptions UNION SELECT DISTINCT player FROM stat_views')if needle in r[0].casefold()}
-    result=[]
-    for name in sorted(names)[:30]:
-        _,latest,people=population(db,replay_root,now,name,resolve_rank=False)
-        person=next((p for p in people if p['player']==name.strip()),dict(player=name.strip(),rank=None,points=None,observed=False))
-        result.append(person)
+    selected = [name.strip() for name in sorted(names)[:30]]
+    if not selected:
+        return dict(people=[],limited=False)
+    _,_,people=population(db,replay_root,now,resolve_rank=False,latest_details_only=True,
+                          light_build=True,players=tuple(sorted(set(selected))))
+    by_name = {}
+    for person in people:
+        by_name.setdefault(person['player'], person)
+    result=[dict(by_name[name]) if name in by_name else
+            dict(player=name,rank=None,points=None,observed=False) for name in selected]
     resolve_ranks(db,result,now)
     return dict(people=result,limited=len(names)>30)
 
@@ -187,7 +196,7 @@ def query(db, replay_root, now, player=None):
     # 单页 2-18s。这里按需缩小，展示与资格规则不变。
     if player is not None:
         basis,latest,people=population(db,replay_root,now,player=player,resolve_rank=False,
-                                       latest_details_only=True)
+                                       latest_details_only=True, light_build=True)
     else:
         # The roster and its pie charts only display each player's selected
         # first game. Select it before reading the build's series details.

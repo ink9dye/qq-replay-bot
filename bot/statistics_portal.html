@@ -1,7 +1,7 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>前100 · 构筑观察</title>
+<html lang="zh-CN" class="web-ui"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>前100 · 构筑观察</title>
 <style>
-:root{font-family:"Microsoft YaHei",system-ui,sans-serif;color:#173529;background:#f3f5f0;font-size:15px}*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button{cursor:pointer}header{background:#173f32;color:#fff;padding:38px max(24px,calc((100vw - 1200px)/2));border-bottom:5px solid #c9e787}header small{letter-spacing:.18em;color:#c9e787}h1{font-size:32px;margin:12px 0}header p{color:#d4e2d7;line-height:1.7;max-width:800px}main{max-width:1248px;padding:28px 24px 60px;margin:auto}.topline{display:flex;align-items:center;justify-content:space-between;gap:16px}#refresh{border:1px solid #adc0ae;background:white;color:#173f32;border-radius:8px;padding:10px 18px}.status{line-height:1.8;color:#52645a}.stale{color:#95551c;background:#fff2df;padding:12px;border-radius:8px}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:24px 0}.metric{background:#fff;border:1px solid #dde4da;padding:20px;border-radius:12px}.metric strong{display:block;font-size:32px;font-weight:600;margin:8px 0}.metric span{font-size:13px;color:#68786e}.layout{display:block}.panel{min-width:0;background:white;border:1px solid #dde4da;border-radius:12px;padding:20px}h2{font-size:18px;margin:0 0 18px}aside p,.note{font-size:13px;color:#65776b;line-height:1.8}.dist{display:flex;justify-content:space-between;margin:16px 0 5px;gap:8px;font-size:14px}.bar{height:7px;background:#edf2e8;border-radius:4px}.bar i{display:block;height:100%;background:#72975a;border-radius:4px}.filters{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:12px;margin-bottom:18px}label{font-size:12px;color:#5d7163}input,select{display:block;width:100%;margin-top:7px;padding:10px 9px;border:1px solid #cbd6c9;border-radius:7px;background:#fff;color:#234230}.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:610px}th{font-size:12px;text-align:left;color:#68796e;background:#f5f7f2}th,td{padding:14px 10px;border-bottom:1px solid #e9eee4}td{font-size:14px;vertical-align:top}td:first-child{font-variant-numeric:tabular-nums;color:#739068;width:48px}.name{font-weight:600;word-break:break-word}.points{font-size:12px;color:#7c897f;margin-top:5px}.tag{display:inline-block;background:#edf3e8;padding:3px 7px;border-radius:5px;font-size:12px;margin:2px;color:#48613e}.muted{color:#8c968e}.detail{border:0;background:none;color:#32684f;text-decoration:underline;text-underline-offset:4px;padding:0;font-size:14px}.empty{padding:40px;color:#738171;text-align:center}dialog{border:1px solid #b5c8b1;border-radius:14px;width:min(720px,94vw);max-height:85vh;padding:26px;color:#173529}dialog::backdrop{background:#10291db0}dialog h2{margin-right:45px}#close{position:absolute;right:20px;top:18px;background:#eff4e9;border:0;border-radius:8px;padding:8px 12px}.cards{display:grid;grid-template-columns:1fr 1fr;gap:7px;font-size:14px}.card{display:flex;gap:8px;padding:7px;background:#f4f7f0;border-radius:5px}.card b{color:#62894d}.section-title{margin:22px 0 10px;font-size:15px}footer{font-size:12px;color:#7a887c;line-height:1.8;margin-top:22px}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #86b273;outline-offset:2px}@media(max-width:850px){.layout{grid-template-columns:1fr}aside{display:none}.metrics{gap:8px}.metric{padding:14px}.metric strong{font-size:26px}.filters{grid-template-columns:1fr 1fr}.filters label:first-child{grid-column:1/-1}}@media(max-width:520px){header{padding:26px 20px}main{padding:20px 12px}h1{font-size:26px}.metrics{grid-template-columns:1fr 1fr}.panel{padding:14px}.topline{align-items:flex-start}.cards{grid-template-columns:1fr}}
+:root{font-family:"Microsoft YaHei",system-ui,sans-serif;color:#173529;background:#f3f5f0;font-size:15px}*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button{cursor:pointer}header{background:var(--p10-nav-bg);color:#fff;padding:38px max(24px,calc((100vw - 1200px)/2));border-bottom:5px solid #c9e787}header small{letter-spacing:.18em;color:#c9e787}h1{font-size:32px;margin:12px 0}header p{color:#d4e2d7;line-height:1.7;max-width:800px}main{max-width:1248px;padding:28px 24px 60px;margin:auto}.topline{display:flex;align-items:center;justify-content:space-between;gap:16px}#refresh{border:1px solid #adc0ae;background:white;color:var(--p10-nav-bg);border-radius:8px;padding:10px 18px}.status{line-height:1.8;color:#52645a}.stale{color:#95551c;background:#fff2df;padding:12px;border-radius:8px}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:24px 0}.metric{background:#fff;border:1px solid #dde4da;padding:20px;border-radius:12px}.metric strong{display:block;font-size:32px;font-weight:600;margin:8px 0}.metric span{font-size:13px;color:#68786e}.layout{display:block}.panel{min-width:0;background:white;border:1px solid #dde4da;border-radius:12px;padding:20px}h2{font-size:18px;margin:0 0 18px}aside p,.note{font-size:13px;color:#65776b;line-height:1.8}.dist{display:flex;justify-content:space-between;margin:16px 0 5px;gap:8px;font-size:14px}.bar{height:7px;background:#edf2e8;border-radius:4px}.bar i{display:block;height:100%;background:#72975a;border-radius:4px}.filters{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:12px;margin-bottom:18px}label{font-size:12px;color:#5d7163}input,select{display:block;width:100%;margin-top:7px;padding:10px 9px;border:1px solid #cbd6c9;border-radius:7px;background:#fff;color:#234230}.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:610px}th{font-size:12px;text-align:left;color:#68796e;background:#f5f7f2}th,td{padding:14px 10px;border-bottom:1px solid #e9eee4}td{font-size:14px;vertical-align:top}td:first-child{font-variant-numeric:tabular-nums;color:#739068;width:48px}.name{font-weight:600;word-break:break-word}.points{font-size:12px;color:#7c897f;margin-top:5px}.tag{display:inline-block;background:#edf3e8;padding:3px 7px;border-radius:5px;font-size:12px;margin:2px;color:#48613e}.muted{color:#8c968e}.detail{border:0;background:none;color:var(--p10-link);text-decoration:underline;text-underline-offset:4px;padding:0;font-size:14px}.empty{padding:40px;color:#738171;text-align:center}dialog{border:1px solid #b5c8b1;border-radius:14px;width:min(720px,94vw);max-height:85vh;padding:26px;color:#173529}dialog::backdrop{background:#10291db0}dialog h2{margin-right:45px}#close{position:absolute;right:20px;top:18px;background:#eff4e9;border:0;border-radius:8px;padding:8px 12px}.cards{display:grid;grid-template-columns:1fr 1fr;gap:7px;font-size:14px}.card{display:flex;gap:8px;padding:7px;background:#f4f7f0;border-radius:5px}.card b{color:#62894d}.section-title{margin:22px 0 10px;font-size:15px}footer{font-size:12px;color:#7a887c;line-height:1.8;margin-top:22px}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #86b273;outline-offset:2px}@media(max-width:850px){.layout{grid-template-columns:1fr}aside{display:none}.metrics{gap:8px}.metric{padding:14px}.metric strong{font-size:26px}.filters{grid-template-columns:1fr 1fr}.filters label:first-child{grid-column:1/-1}}@media(max-width:520px){header{padding:26px 20px}main{padding:20px 12px}h1{font-size:26px}.metrics{grid-template-columns:1fr 1fr}.panel{padding:14px}.topline{align-items:flex-start}.cards{grid-template-columns:1fr}}
 .deck-pie svg{width:100%;height:auto;display:block;max-height:none}
 .pie-mobile-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px 20px;margin-top:12px;padding-top:12px;border-top:1px solid #dbe2d8}
 .pie-mobile-legend .pie-legend-row{display:flex;align-items:center;gap:7px;min-width:0;font-size:12.5px;color:#22322b;cursor:pointer;line-height:1.5;border:1px solid #e2e9df;background:#f8faf5;border-radius:8px;padding:7px 9px;transition:background .15s,border-color .15s}
@@ -11,7 +11,7 @@
 .pie-mobile-legend div:hover{border-color:#8fae8a;background:#eef5e9}
 .pie-mobile-legend div.active{border-color:#3f6b52;background:#e7f0e1;box-shadow:inset 0 0 0 1px #3f6b52}
 .deck-pie path{cursor:pointer}.deck-pie path:hover{opacity:.85}
-.deck-pie path.dim{opacity:.25}.deck-pie path.active{stroke:#173f32;stroke-width:2}
+.deck-pie path.dim{opacity:.25}.deck-pie path.active{stroke:var(--p10-nav-bg);stroke-width:2}
 .pie-pct{fill:#fff;font-size:13px;font-weight:600;pointer-events:none}
 .pie-label{fill:#22322b;font-size:13px}
 .pie-ring-label{fill:#173529;font-size:12px;font-weight:600;pointer-events:none}
@@ -44,7 +44,21 @@
 .pie-sub-names{padding-left:14px;display:flex;flex-direction:column;gap:2px}
 .pie-sub-name{font-size:12px;color:#4b5d52;cursor:pointer;border:0;padding:0;background:transparent;display:block}
 .pie-sub-name:hover{color:#2f6b4f}
-.pie-ring-label{font-size:13px;font-weight:600}.pie-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#65776b;margin-top:6px}.pie-toggle input{width:auto;margin:0}.pie-outside-label{font-size:11.5px;fill:#2f4138;cursor:pointer}.pie-outside-label:hover{fill:#1f6b4a}</style><style>
+.pie-ring-label{font-size:13px;font-weight:600}.pie-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#65776b;margin-top:6px}.pie-toggle input{width:auto;margin:0}.pie-outside-label{font-size:11.5px;fill:#2f4138;cursor:pointer}.pie-outside-label:hover{fill:#1f6b4a}
+.slice-count{float:right;text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:520px){
+#rows tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:auto auto;gap:4px 8px;min-height:56px;padding:8px 10px;border-bottom:1px solid var(--p10-line)}
+#rows td{padding:0;border:0;min-width:0}
+#rows .player-rank{grid-column:1;grid-row:1}
+#rows .player-identity{display:contents}
+#rows .name{grid-column:2;grid-row:1;overflow-wrap:anywhere}
+#rows .points{grid-column:3;grid-row:1;text-align:right}
+#rows .player-deck{grid-column:1/3;grid-row:2;font-size:12.5px;color:var(--p10-muted);overflow-wrap:anywhere;align-self:center}
+#rows .player-action{grid-column:3;grid-row:2;text-align:right}
+#rows .detail{min-height:40px;padding:0 6px;background:none;color:var(--p10-accent-strong)}
+.tablewrap:has(#rows)>table{display:block;min-width:0}.tablewrap:has(#rows) thead{display:none}#rows{display:block}
+}
+</style><style>
 .main-nav{display:flex;gap:10px 24px;flex-wrap:wrap;margin-bottom:20px}.main-nav a{font-size:15px;text-decoration:none;padding:8px 0;border-bottom:2px solid transparent}.main-nav a:hover{border-color:currentColor}
 @media(max-width:640px){.pie-mobile-legend .pie-legend-group{grid-column:1/-1}}@media(max-width:640px){ .pie-mobile-legend{grid-template-columns:minmax(0,1fr)}.pie-mobile-legend .pie-legend-row{flex-wrap:wrap}.pie-legend-row b{white-space:normal;overflow-wrap:anywhere}.pie-legend-row span{white-space:normal;margin-left:18px}.pie-mobile-legend .pie-legend-scroll{max-height:none;max-width:100%;min-width:0}.pie-legend-row{max-width:100%;min-width:0}}.pie-mobile-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:8px 16px}
 .pie-cat{border:1px solid #e2e9df;background:#f8faf5;border-radius:10px;padding:0 10px;margin:0}
@@ -64,13 +78,12 @@
 .pie-sub-names{padding-left:14px;display:flex;flex-direction:column;gap:2px}
 .pie-sub-name{font-size:12px;color:#4b5d52;cursor:pointer;border:0;padding:0;background:transparent;display:block}
 .pie-sub-name:hover{color:#2f6b4f}
-.pie-ring-label{font-size:13px;font-weight:600}.pie-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#65776b;margin-top:6px}.pie-toggle input{width:auto;margin:0}.pie-outside-label{font-size:11.5px;fill:#2f4138;cursor:pointer}.pie-outside-label:hover{fill:#1f6b4a}</style><link rel="stylesheet" href="/statistics/assets/statistics_nav.css"><link rel="stylesheet" href="/statistics/assets/statistics_theme.css?v=20261119deck"><script src="/statistics/assets/statistics_busy.js?v=20261102b"></script><script src="/statistics/assets/statistics_refresh.js?v=20261122progress5"></script><script src="/statistics/assets/statistics_autocomplete.js?v=20261119deck"></script></head><body><nav class="main-nav" aria-label="主要功能"><a href="/statistics" aria-current="page">玩家排名</a><a href="/statistics/cards-report">卡片统计</a><a href="/statistics/cards-extra">额外卡</a><a href="/statistics/matrix">卡组胜率</a><a href="/statistics/recordings">录像筛选</a><a href="/statistics/deck-naming">卡组命名</a></nav>
-<header><small>ARENA OBSERVATORY / 本机统计</small><h1>玩家排名</h1><p>每位玩家只取一份最新有效观测。构筑来自已收录小局；首局与换边后分别标注，未采集和未识别分别显示。</p></header>
-<main><p class="legacy-links" hidden><a href="/statistics/card-table" style="color:#32684f">卡片统计表 →</a>　　<a href="/statistics/cards" style="color:#32684f">单卡指标 →</a>　<a href="/statistics/matrix" style="color:#32684f">对阵矩阵 →</a>　<a href="/statistics/groups" style="color:#32684f">卡组分布 →</a>　<a href="/statistics/investment" style="color:#32684f">卡片投入分布 →</a></p><div class="topline"><div id="status" class="status" role="status">正在读取当前榜单…</div><button id="refresh">刷新统计</button></div>
-<div class="metrics" id="metrics"></div><section class="panel" id="deckPiePanel" aria-label="前100卡组分布"><h2>前100卡组分布</h2><div id="deckPie" class="deck-pie"></div><div id="deckPieLegend" class="pie-mobile-legend" aria-label="卡组图例"></div><p id="deckPieNote" class="note"></p></section><div class="layout"><section class="panel" aria-label="当前前100玩家"><div class="filters"><label>查找玩家<input id="search" type="search" placeholder="搜索前100或订阅玩家" maxlength="128"></label><label>卡组类型<input id="deck" type="search" list="deck-options" autocomplete="off" placeholder="输入或选择卡组类型"><datalist id="deck-options"></datalist></label></div>
+.pie-ring-label{font-size:13px;font-weight:600}.pie-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#65776b;margin-top:6px}.pie-toggle input{width:auto;margin:0}.pie-outside-label{font-size:11.5px;fill:#2f4138;cursor:pointer}.pie-outside-label:hover{fill:#1f6b4a}</style><link rel="stylesheet" href="/statistics/assets/statistics_nav.css?v=20261124ui1"><link rel="stylesheet" href="/statistics/assets/statistics_theme.css?v=20261124ui1"><script src="/statistics/assets/statistics_busy.js?v=20261102b"></script><script src="/statistics/assets/statistics_refresh.js?v=20261124ui1"></script><script src="/statistics/assets/statistics_autocomplete.js?v=20261124ui1"></script></head><body><nav class="main-nav" aria-label="主要功能"><a href="/statistics" aria-current="page">玩家排名</a><a href="/statistics/cards-report">卡片统计</a><a href="/statistics/cards-extra">额外卡</a><a href="/statistics/matrix">卡组胜率</a><a href="/statistics/recordings">录像筛选</a><a href="/statistics/deck-naming">卡组命名</a></nav>
+
+<main><header class="page-heading"><h1>玩家排名</h1><p>查看当前前 100 名玩家及其最新有效构筑。</p></header><p class="legacy-links" hidden><a href="/statistics/card-table" style="color:var(--p10-link)">卡片统计表 →</a>　　<a href="/statistics/cards" style="color:var(--p10-link)">单卡指标 →</a>　<a href="/statistics/matrix" style="color:var(--p10-link)">对阵矩阵 →</a>　<a href="/statistics/groups" style="color:var(--p10-link)">卡组分布 →</a>　<a href="/statistics/investment" style="color:var(--p10-link)">卡片投入分布 →</a></p><section class="panel" id="deckPiePanel" aria-label="前100卡组分布"><div class="topline"><div id="status" class="status" role="status">正在读取当前榜单…</div><div class="metrics" id="metrics"></div><button id="refresh" aria-label="刷新统计" data-ui-button="ui-secondary"><span class="refresh-label">刷新统计</span><span class="refresh-icon" aria-hidden="true">⟳</span></button></div><h2>前100卡组分布</h2><div id="deckPie" class="deck-pie"><div class="ui-skeleton" aria-hidden="true"><i></i><i></i><i></i><i></i></div></div><div id="deckPieLegend" class="pie-mobile-legend" aria-label="卡组图例"></div></section><div class="layout"><section class="panel" aria-label="当前前100玩家"><div class="filters"><label>查找玩家<input id="search" type="search" placeholder="搜索前100或订阅玩家" maxlength="128"></label><label>卡组类型<input id="deck" type="search" list="deck-options" autocomplete="off" placeholder="输入或选择卡组类型"><datalist id="deck-options"></datalist></label></div>
 <div id="count" class="note"></div><div class="tablewrap"><table><thead><tr><th>排名</th><th>玩家 / 竞技分</th><th>最新构筑</th><th>查看</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" class="empty" hidden>没有符合条件的玩家。</div></section></div>
-<footer id="quality"></footer><footer>仅使用原收录期限内、来源仍存在且未排除的样本。榜单刷新失败保留旧名单并明确标记过期；页面刷新只读取本地统计，不额外请求官方榜单。</footer></main>
-<dialog id="dialog"><button id="close" aria-label="关闭构筑详情">关闭</button><h2 id="detailtitle"></h2><p id="detailmeta" class="note"></p><div id="cards"></div><p class="note">侧卡不完整时保持未知；当前小局主卡可能已经换边。这里保留原卡号，同名同效果异画在统计中归并。</p></dialog>
+<div id="deckPieDetails" class="panel deck-pie-details" hidden></div><details class="method-note"><summary>统计口径</summary><p>每位玩家只取一份最新有效观测。构筑来自已收录小局；首局与换边后分别标注，未采集和未识别分别显示。</p><p>仅使用原收录期限内、来源仍存在且未排除的样本。榜单刷新失败保留旧名单并明确标记过期；页面刷新只读取本地统计，不额外请求官方榜单。</p><p id="quality"></p><p id="deckPieNote"></p></details><footer class="data-footer" id="data-footer" hidden></footer></main>
+<dialog id="dialog"><button id="close" aria-label="关闭构筑详情" data-ui-button="ui-secondary">关闭</button><h2 id="detailtitle"></h2><p id="detailmeta" class="note"></p><div id="cards"></div><p class="note">侧卡不完整时保持未知；当前小局主卡可能已经换边。这里保留原卡号，同名同效果异画在统计中归并。</p></dialog>
 <script>
 const $=id=>document.getElementById(id);let data=null,loading=false,detailRequest=0,searchRows=null,searchTimer=null,searchRequest=0;
 
@@ -83,11 +96,72 @@ function render(){if(!data)return;const q=$('search').value.trim().toLocaleLower
 const g=(window.__pieGroup&&window.__pieGroup.names?window.__pieGroup.names:[]).map(x=>String(x).toLocaleLowerCase());
 const rows=(searchRows||data.people).filter(p=>{const t=(p.observed?(p.deck_type||'未识别'):'未采集').toLocaleLowerCase();return (!deckFilter.excluded()||!t.startsWith('60'))&&p.player.toLocaleLowerCase().includes(q)&&(d?t.includes(d):(g.length?g.includes(t):true))});
 $('count').textContent=`显示 ${rows.length} / ${data.current_players} 名玩家 · 点击“构筑”查看当局卡片与来源时间`;$('rows').replaceChildren();$('empty').hidden=rows.length>0;
-for(const p of rows){const tr=el('tr');tr.append(el('td',p.rank??'排名暂缺'));const name=el('td');name.append(el('div',p.player,'name'),el('div',p.points===null?'暂无当前积分':Number(p.points).toLocaleString('zh-CN',{maximumFractionDigits:2})+' 分','points'));tr.append(name);const deck=el('td');deck.append(el('div',p.observed?(p.deck_type||'卡组未识别'):'尚未采集',p.observed?'':'muted'));tr.append(deck);const action=el('td');if(p.observed){const b=el('button','构筑','detail');b.setAttribute('aria-label','查看'+p.player+'的构筑');b.onclick=()=>details(p.player);action.append(b)}else action.textContent='—';tr.append(action);$('rows').append(tr)}}
-async function load(){if(loading)return;loading=true;$('refresh').disabled=true;$('status').className='status busy';$('status').textContent='正在读取当前榜单…';try{const fresh=await api('roster');data=fresh;const r=data.roster;$('status').className='status'+(r.stale?' stale':'');$('status').textContent=`${r.stale?'榜单已过期，展示上次有效名单':'官方榜单有效'} · 有效时间 ${time(r.updated_at)}`;
-$('metrics').replaceChildren();for(const [label,value,sub] of [['当前榜单',data.current_players,'完整名单人数'],['已有观测',data.covered_players,'每人最新有效构筑'],['尚未采集',data.missing_players,'不当成零投入'],['卡组未识别',data.unidentified_players,'有构筑，类型待识别']]){const n=el('div',undefined,'metric');n.append(el('div',label),el('strong',value),el('span',sub));$('metrics').append(n)}
-options('deck',[...new Set(data.people.map(p=>p.observed?(p.deck_type||'未识别'):'未采集'))],'全部类型');const z=data.data_quality;$('quality').textContent=`数据质量：当前未到期视角 ${z.current_unexpired_views} · 已排除 ${z.excluded_current_views} · 来源缺失 ${z.missing_source_views||0} · 到期视角 ${z.expired_views} · 当前榜外视角 ${z.unexpired_outside_roster_views}。统计时间 ${time(data.generated_at)}。`;renderPie(data);render()
-}catch(e){$('status').className='status stale';$('status').textContent=e.message+(data?' 上次页面结果已保留，请重试。':'')}finally{loading=false;$('refresh').disabled=false}}
+for(const p of rows){const tr=el('tr');tr.append(el('td',p.rank==null?'排名暂缺':'#'+p.rank,'player-rank'));const name=el('td');name.className='player-identity';name.append(el('div',p.player,'name'),el('div',p.points===null?'暂无当前积分':Number(p.points).toLocaleString('zh-CN',{maximumFractionDigits:2})+' 分','points'));tr.append(name);const deck=el('td',undefined,'player-deck');deck.append(el('div',p.observed?(p.deck_type||'卡组未识别'):'尚未采集',p.observed?'':'muted'));tr.append(deck);const action=el('td',undefined,'player-action');if(p.observed){const b=el('button','构筑','detail');b.setAttribute('aria-label','查看'+p.player+'的构筑');b.onclick=()=>details(p.player);action.append(b)}else action.textContent='—';tr.append(action);$('rows').append(tr)}}
+const mobilePie=matchMedia('(max-width:520px)');
+function resizePie(){
+  const svg=$('deckPie').querySelector('svg[data-responsive-pie]');
+  if(svg)svg.setAttribute('viewBox',mobilePie.matches?'180 80 620 620':'0 88 980 604');
+}
+mobilePie.addEventListener('change',resizePie);
+const rosterResultKey='statistics:roster:last-result:v1';
+const formatDataTime=(value, date=false)=>new Intl.DateTimeFormat('zh-CN',{
+  ...(date?{month:'2-digit',day:'2-digit'}:{}),hour:'2-digit',minute:'2-digit',
+  hourCycle:'h23',timeZone:'Asia/Shanghai'
+}).format(value*1000).replaceAll('/','-');
+function showRosterStatus(updating=false,failed=false){
+  const status=$('status');
+  const stale=!updating&&(failed||data?.roster?.stale);
+  const stamp=data?.generated_at;
+  status.className='status data-state'+(updating?' is-updating':stale?' is-stale':'');
+  status.textContent=stamp
+    ? stale?'⚠ 数据可能过期（截至 '+formatDataTime(stamp)+'）'
+      :'数据截至 '+formatDataTime(stamp)+(updating?' · 正在更新…':'')
+    : updating?'正在读取当前榜单…':'暂时无法读取榜单';
+  const footer=$('data-footer');
+  footer.hidden=!stamp;
+  if(stamp)footer.textContent='数据截至 '+formatDataTime(stamp,true);
+}
+function renderRoster(fresh){
+  data=fresh;
+  const metrics=$('metrics');
+  const complete=data.current_players===100&&!data.missing_players&&!data.unidentified_players;
+  metrics.classList.toggle('metrics-complete',complete);
+  metrics.replaceChildren();
+  if(complete)metrics.textContent=data.covered_players+'/100 已观测 · 无缺失';
+  else for(const [label,value,sub,warn] of [
+    ['当前榜单',data.current_players,'完整名单人数',data.current_players<100],
+    ['已有观测',data.covered_players,'每人最新有效构筑',false],
+    ['尚未采集',data.missing_players,'不当成零投入',data.missing_players>0],
+    ['卡组未识别',data.unidentified_players,'有构筑，类型待识别',data.unidentified_players>0]
+  ]){
+    const metric=el('div',undefined,warn?'metric is-stale':'metric');
+    metric.append(el('div',label),el('strong',value),el('span',sub));metrics.append(metric);
+  }
+  options('deck',data.people.map(p=>p.observed?(p.deck_type||'未识别'):'未采集'),'全部类型');
+  const z=data.data_quality;
+  $('quality').textContent='数据质量：当前未到期视角 '+z.current_unexpired_views+' · 已排除 '+z.excluded_current_views+' · 来源缺失 '+(z.missing_source_views||0)+' · 到期视角 '+z.expired_views+' · 当前榜外视角 '+z.unexpired_outside_roster_views+'。';
+  renderPie(data);render();
+}
+async function load(){
+  if(loading)return;
+  loading=true;$('refresh').disabled=true;
+  if(!data){
+    try{
+      const previous=JSON.parse(sessionStorage.getItem(rosterResultKey));
+      if(previous?.generated_at&&Array.isArray(previous.people))renderRoster(previous);
+    }catch(_){}
+  }
+  showRosterStatus(true);
+  try{
+    const fresh=await api('roster');
+    renderRoster(fresh);
+    try{sessionStorage.setItem(rosterResultKey,JSON.stringify(fresh))}catch(_){}
+    showRosterStatus();
+  }catch(error){
+    showRosterStatus(false,true);
+    if(!data)$('status').textContent=error.message;
+  }finally{$('refresh').disabled=false;loading=false}
+}
 function pieEsc(text){return String(text).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function pieColor(i){const hue=(210+i*137.508)%360,sat=64+((i*7)%14),light=49+((i*11)%15);return 'hsl('+hue.toFixed(1)+' '+sat+'% '+light+'%)'}
 function annulusPath(cx,cy,r0,r1,a0,a1){const large=(a1-a0)>Math.PI?1:0;const p=(r,a)=>[cx+r*Math.cos(a),cy+r*Math.sin(a)];const p1=p(r1,a0),p2=p(r1,a1),p3=p(r0,a1),p4=p(r0,a0);return 'M'+p1[0].toFixed(1)+' '+p1[1].toFixed(1)+' A'+r1.toFixed(1)+' '+r1.toFixed(1)+' 0 '+large+' 1 '+p2[0].toFixed(1)+' '+p2[1].toFixed(1)+' L'+p3[0].toFixed(1)+' '+p3[1].toFixed(1)+' A'+r0.toFixed(1)+' '+r0.toFixed(1)+' 0 '+large+' 0 '+p4[0].toFixed(1)+' '+p4[1].toFixed(1)+' Z'}
@@ -183,7 +257,7 @@ function renderPie(data){const box=$('deckPie');if(!box)return;window.__piePaylo
  const rIn=[R*0.30,R*0.56],rOut=[R*0.56,R*0.94];
  const shapes=[],defs=[],labels=[];let clipIndex=0;let angle=-Math.PI/2;
  const middleImage=new Map();for(const m of pie.middle||[])middleImage.set(m.primary+'|'+[].concat(m.extras||[]).slice().sort().join(','),m.image);
- const art=(pathD,code,color,alpha,thumb,nofill)=>{const id='pieart'+(++clipIndex);defs.push('<clipPath id="'+id+'"><path d="'+pathD+'"/></clipPath>');const full=nofill?'':'<rect x="'+(cx-R)+'" y="'+(cy-R)+'" width="'+(2*R)+'" height="'+(2*R)+'" fill="'+color+'"/>';let body='';if(thumb){const mx=thumb[0],my=thumb[1],ang=thumb[2],span=thumb[3],r0=thumb[4],r1=thumb[5],t=r1-r0,arc=r1*span,S=Math.max(arc,t)*1.02,w=S*1.526,h=S,x0=mx-w/2,y0=my-h/2,iw=w/0.74,ih=h/0.485,rot=0,rid=id+'r';defs.push('<clipPath id="'+rid+'"><rect x="'+x0.toFixed(1)+'" y="'+y0.toFixed(1)+'" width="'+w.toFixed(1)+'" height="'+h.toFixed(1)+'" rx="3"/></clipPath>');body='<g>'+(code?'<g clip-path="url(#'+rid+')"><image href="'+cardArtUrl(code)+'" x="'+(x0-0.14*iw).toFixed(1)+'" y="'+(y0-0.165*ih).toFixed(1)+'" width="'+iw.toFixed(1)+'" height="'+ih.toFixed(1)+'" preserveAspectRatio="none"/><rect x="'+x0.toFixed(1)+'" y="'+y0.toFixed(1)+'" width="'+w.toFixed(1)+'" height="'+h.toFixed(1)+'" fill="rgba(10,24,18,'+alpha+')"/></g>':'')+'</g>'}else{const ax=0.14,ay=0.165,aw=0.74,ah=0.485,iw=2*R/aw,ih=2*R/ah,ix=cx-R-ax*iw,iy=cy-R-ay*ih;body=code?'<image href="'+cardArtUrl(code)+'" x="'+ix.toFixed(1)+'" y="'+iy.toFixed(1)+'" width="'+iw.toFixed(1)+'" height="'+ih.toFixed(1)+'" preserveAspectRatio="none"/><rect x="'+(cx-R)+'" y="'+(cy-R)+'" width="'+(2*R)+'" height="'+(2*R)+'" fill="rgba(10,24,18,'+alpha+')"/>':''}return '<g clip-path="url(#'+id+')" pointer-events="none">'+full+body+'</g>'};
+ const art=(pathD,code,color,alpha,thumb,nofill)=>{const id='pieart'+(++clipIndex);defs.push('<clipPath id="'+id+'"><path d="'+pathD+'"/></clipPath>');const full=nofill?'':'<rect x="'+(cx-R)+'" y="'+(cy-R)+'" width="'+(2*R)+'" height="'+(2*R)+'" fill="'+color+'"/>';let body='';if(thumb){const mx=thumb[0],my=thumb[1],ang=thumb[2],span=thumb[3],r0=thumb[4],r1=thumb[5],t=r1-r0,arc=r1*span,S=Math.max(arc,t)*1.02,w=S*1.526,h=S,x0=mx-w/2,y0=my-h/2,iw=w/0.74,ih=h/0.485,rot=0,rid=id+'r';defs.push('<clipPath id="'+rid+'"><rect x="'+x0.toFixed(1)+'" y="'+y0.toFixed(1)+'" width="'+w.toFixed(1)+'" height="'+h.toFixed(1)+'" rx="3"/></clipPath>');body='<g>'+(code?'<g clip-path="url(#'+rid+')"><image class="slice-art" data-href="'+cardArtUrl(code)+'" x="'+(x0-0.14*iw).toFixed(1)+'" y="'+(y0-0.165*ih).toFixed(1)+'" width="'+iw.toFixed(1)+'" height="'+ih.toFixed(1)+'" preserveAspectRatio="none"/><rect x="'+x0.toFixed(1)+'" y="'+y0.toFixed(1)+'" width="'+w.toFixed(1)+'" height="'+h.toFixed(1)+'" fill="rgba(10,24,18,'+alpha+')"/></g>':'')+'</g>'}else{const ax=0.14,ay=0.165,aw=0.74,ah=0.485,iw=2*R/aw,ih=2*R/ah,ix=cx-R-ax*iw,iy=cy-R-ay*ih;body=code?'<image class="slice-art" data-href="'+cardArtUrl(code)+'" x="'+ix.toFixed(1)+'" y="'+iy.toFixed(1)+'" width="'+iw.toFixed(1)+'" height="'+ih.toFixed(1)+'" preserveAspectRatio="none"/><rect x="'+(cx-R)+'" y="'+(cy-R)+'" width="'+(2*R)+'" height="'+(2*R)+'" fill="rgba(10,24,18,'+alpha+')"/>':''}return '<g clip-path="url(#'+id+')" pointer-events="none">'+full+body+'</g>'};
  for(const cat of pie.inner){const span=cat.players/total*tau,end=angle+span,mid=(angle+end)/2;
   const names=outerByPrimary.get(cat.name)||[],merged=!cat.image,band=cat.band_image;
   const baseImage=cat.band_image||cat.image||((names[0]||{}).image);
@@ -223,7 +297,7 @@ function renderPie(data){const box=$('deckPie');if(!box)return;window.__piePaylo
  for(const side of ['left','right']){const rows=cols[side].sort((a,b)=>Math.sin(a.a)-Math.sin(b.a));let top=cy-(rows.length-1)*rowH/2;top=Math.max(48,Math.min(top,H-40-(rows.length-1)*rowH));rows.forEach((row,i)=>row.y=top+i*rowH)}
  for(const side of ['left','right'])for(const item of cols[side]){const anchor=side==='right'?'start':'end',textX=side==='right'?W-190:190,bendX=side==='right'?cx+R+18:cx-R-18;const edge=cx+Math.cos(item.a)*(R*0.97),edgeY=cy+Math.sin(item.a)*(R*0.97);const endX=anchor==='start'?textX-4:textX+4;shapes.push('<path d="M'+edge.toFixed(1)+' '+edgeY.toFixed(1)+' L'+bendX.toFixed(1)+' '+item.y.toFixed(1)+' L'+endX.toFixed(1)+' '+item.y.toFixed(1)+'" fill="none" stroke="#b8c6b6" stroke-width="1"/><text x="'+textX.toFixed(1)+'" y="'+(item.y+4).toFixed(1)+'" text-anchor="'+anchor+'" class="pie-outside-label" data-deck="'+pieEsc(item.deck)+'" style="cursor:pointer">'+pieEsc(item.text)+'</text>')}
  shapes.push('<text x="'+cx+'" y="'+(cy-6)+'" class="pie-center">'+total+'</text><text x="'+cx+'" y="'+(cy+22)+'" class="pie-center-sub">总人数 · 内环主大类 100%</text>');
- box.innerHTML='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="前100卡组分布：内环主大类，外环具体卡组">'+'<defs>'+defs.join('')+'</defs>'+shapes.join('')+'</svg>';
+ box.innerHTML='<svg data-responsive-pie viewBox="0 88 '+W+' 604" role="img" aria-label="前100卡组分布：内环主大类，外环具体卡组">'+'<defs>'+defs.join('')+'</defs>'+shapes.join('')+'</svg>';
  const legend=$('deckPieLegend');if(legend){const nodes=[];
   for(const cat of pie.inner){const details=el('details',undefined,'pie-cat');details.open=nodes.length<3;
    const summary=el('summary');const dot=el('i');dot.style.background=cat.color;summary.append(dot);summary.append(el('b',cat.name));summary.append(el('span',(function(){var t=0,rows=((window.__pieData||{}).deck_pie||{}).middle||[];for(var i=0;i<rows.length;i++){var r=rows[i];if(r.primary===cat.name||(r.extras||[]).indexOf(cat.name)>=0)t+=r.players}return t||cat.players})()+'人 · '+cat.percent+'%','pie-cat-count'));summary.title='点击筛选：包含「'+cat.name+'」的卡组';summary.addEventListener('click',()=>onPieCategory(cat.name));details.append(summary);
@@ -312,7 +386,7 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='roster
       // 卡框内插画区在用户在坐标系里的矩形：只允许这块内容出现，框、卡名、效果文本一律不显示
       var aid='ac'+(++idx);
       defs.push('<clipPath id="'+aid+'"><rect x="'+x0.toFixed(1)+'" y="'+y0.toFixed(1)+'" width="'+(AW*sc).toFixed(1)+'" height="'+(AH*sc).toFixed(1)+'"/></clipPath>');
-      return '<g clip-path="url(#'+clip+')"><image href="'+cardArtUrl(code)+'" x="'+x.toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+iw.toFixed(1)+'" height="'+ih.toFixed(1)+'" preserveAspectRatio="none" clip-path="url(#'+aid+')" pointer-events="none"/></g>';
+      return '<g clip-path="url(#'+clip+')"><image class="slice-art" data-href="'+cardArtUrl(code)+'" x="'+x.toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+iw.toFixed(1)+'" height="'+ih.toFixed(1)+'" preserveAspectRatio="none" clip-path="url(#'+aid+')" pointer-events="none"/></g>';
     }
     var defs=[],shapes=[],labels=[],idx=0;
     items.forEach(function(s,i){
@@ -325,9 +399,10 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='roster
       var bb=bboxOf(pts);
       var isSel=s.sel;
       var grp=[];
+      grp.push('<path d="'+d+'" fill="'+s.color+'" pointer-events="none"/>');
       grp.push(art(s.frames,cid,bb));
       grp.push('<rect x="0" y="0" width="'+W+'" height="'+H+'" fill="#0a1812" opacity="0.22" clip-path="url(#'+cid+')" pointer-events="none"/>');
-      grp.push('<path d="'+d+'" fill="none" stroke="'+(isSel?'none':'#fff')+'" stroke-width="1.4" pointer-events="all" data-deck="'+esc(s.name)+'" style="cursor:pointer"><title>'+esc(s.name)+' · '+(function(){var t=0,rows=((window.__pieData||{}).deck_pie||{}).middle||[];for(var i=0;i<rows.length;i++){var r=rows[i];if(r.primary===s.name||(r.extras||[]).indexOf(s.name)>=0)t+=r.players}return t||s.players})()+'人 · '+s.percent+'%</title></path>');
+      grp.push('<path d="'+d+'" fill="none" stroke="'+(isSel?'none':'#fff')+'" stroke-width="2.5" vector-effect="non-scaling-stroke" pointer-events="all" data-deck="'+esc(s.name)+'" style="cursor:pointer"><title>'+esc(s.name)+' · '+(function(){var t=0,rows=((window.__pieData||{}).deck_pie||{}).middle||[];for(var i=0;i<rows.length;i++){var r=rows[i];if(r.primary===s.name||(r.extras||[]).indexOf(s.name)>=0)t+=r.players}return t||s.players})()+'人 · '+s.percent+'%</title></path>');
       // 嵌套：连续同卡图合并
       var members=(s.bands||[]).filter(function(b){return b.kind==='member'}).slice();
       var groups=[], mcursor=s.a0;
@@ -351,7 +426,7 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='roster
           var gb=bboxOf(samples(g.a0,g.a1,[b0,rr]));
           grp.push(art(g.code,bid,gb));
           grp.push('<rect x="0" y="0" width="'+W+'" height="'+H+'" fill="#0a1812" opacity="0.22" clip-path="url(#'+bid+')" pointer-events="none"/>');
-          grp.push('<path d="'+bd+'" fill="none" stroke="'+(ext?'none':'#fff')+'" stroke-width="1.2"/>');
+          grp.push('<path d="'+bd+'" fill="none" stroke="'+(ext?'none':'#fff')+'" stroke-width="2.5" vector-effect="non-scaling-stroke"/>');
         }
         if(g.code===s.image) return; // 跟母片同一张卡：整块都归母片点击，不再单独成块
         var rr2=ext?r1+26:r1;
@@ -373,14 +448,13 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='roster
         var ang=l.a*Math.PI/180, rr=r1+16;
         var x=cx+Math.cos(ang)*rr, y=cy+Math.sin(ang)*rr;
         var right=Math.cos(ang)>=0;
-        shapes.push('<circle cx="'+(x+(right?4:-4)).toFixed(1)+'" cy="'+(y-5).toFixed(1)+'" r="3.2" fill="'+l.color+'"/>');
-        shapes.push('<text x="'+(x+(right?10:-10)).toFixed(1)+'" y="'+y.toFixed(1)+'" dominant-baseline="middle" text-anchor="'+(right?'start':'end')+'" font-size="14" font-weight="600" fill="#173529" data-deck="'+esc(l.name)+'" style="cursor:pointer">'+esc(l.text)+'</text>');
+        shapes.push('<circle class="pie-outside" cx="'+(x+(right?5:-5)).toFixed(1)+'" cy="'+(y-5).toFixed(1)+'" r="9" fill="'+l.color+'"/>');
+        shapes.push('<text class="pie-outside" x="'+(x+(right?19:-19)).toFixed(1)+'" y="'+y.toFixed(1)+'" dominant-baseline="middle" text-anchor="'+(right?'start':'end')+'" font-size="30" font-weight="600" fill="#173529" data-deck="'+esc(l.name)+'" style="cursor:pointer">'+esc(l.text)+'</text>');
       });
     }
     place(lefts,'left'); place(rights,'right');
-    shapes.push('<text x="'+cx+'" y="'+(cy+4)+'" text-anchor="middle" font-size="34" font-weight="700" fill="#173529">'+total+'</text>');
-    shapes.push('<text x="'+cx+'" y="'+(cy+26)+'" text-anchor="middle" font-size="12" fill="#65776b">总人数 · 单环 100%</text>');
-    var svg='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="前100卡组分布" style="width:100%;max-width:none;display:block"><defs>'+defs.join('')+'</defs>'+shapes.join('')+'</svg>';
+    shapes.push('<text x="'+cx+'" y="'+(cy+4)+'" text-anchor="middle" font-size="34" font-weight="700" fill="#173529">'+total+' 人</text>');
+    var svg='<svg data-responsive-pie viewBox="0 88 '+W+' 604" role="img" aria-label="前100卡组分布" style="width:100%;max-width:none;display:block"><defs>'+defs.join('')+'</defs>'+shapes.join('')+'</svg>';
     // 右侧明细
     var html='<div style="margin-top:14px;border-top:1px solid #dbe2d8;padding-top:10px;columns:3 280px;column-gap:26px;font-size:12.5px;line-height:1.7">';
     html+='<div style="font-weight:700;margin-bottom:6px">每个切片包含的卡组</div>';
@@ -388,10 +462,10 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='roster
     var pieNames={};items.forEach(function(x){pieNames[x.name]=1});
     var ordered=items.slice().sort(function(x,y){return x.kind==='other'?1:(y.kind==='other'?-1:0)});
     ordered.forEach(function(s){
-      var block='<div style="break-inside:avoid;margin-bottom:10px">';
+      var block='<section class="pie-slice-group" style="break-inside:avoid;margin-bottom:10px">';
       block+='<div style="margin:0 0 2px"><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:'+s.color+';margin-right:6px"></span><b>'+esc(s.name)+'</b> '+((s.kind==='other')?s.players:(function(){var t=0,rows=((window.__pieData||{}).deck_pie||{}).middle||[];for(var i=0;i<rows.length;i++){var r=rows[i];if(r.primary===s.name||(r.extras||[]).indexOf(s.name)>=0)t+=r.players}return t||s.players})())+'人 · '+s.percent+'%</div>';
       var pieHit=function(o,kind){if(kind==='deck'){if(o.name===s.name)return true}else if(o.primary===s.name)return true;return (o.extras||[]).indexOf(s.name)>=0};
-      var pieRow=function(o){var nested=(o.players*100/total)>4;var ex=(o.name!==s.name&&o.primary&&o.primary!==s.name)?' <span style="color:#8a6a2a">∩'+esc(o.primary)+'</span>':'';return '<div data-deck="'+esc(o.name)+'" style="cursor:pointer;padding-left:16px;color:'+(nested?'#4a5a52':'#6b7a70')+'">'+(nested?'◆ ':'· ')+esc(o.name)+' '+o.players+ex+'</div>'};
+      var pieRow=function(o){var nested=(o.players*100/total)>4;var ex=(o.name!==s.name&&o.primary&&o.primary!==s.name)?' <span style="color:#8a6a2a">∩'+esc(o.primary)+'</span>':'';return '<div data-deck="'+esc(o.name)+'" style="cursor:pointer;padding-left:16px;color:'+(nested?'#4a5a52':'#6b7a70')+'">'+(nested?'◆ ':'· ')+esc(o.name)+' <span class="slice-count">'+o.players+'</span>'+ex+'</div>'};
       var isCat=(s.kind==='cat'||s.kind==='category'); if(isCat){
         ((data&&data.deck_pie&&data.deck_pie.outer)||[]).forEach(function(o){if(pieHit(o,'category'))block+=pieRow(o)});
         (s.bands||[]).forEach(function(b){if(b.kind==='overlap')block+='<div style="padding-left:16px;color:#7a5a24">· 交集 '+esc(b.name)+' '+b.players+'人（内环/外环各一张卡图）</div>'});
@@ -401,10 +475,10 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='roster
         hits.forEach(function(o){block+=pieRow(o)});
       }else{
         (s.parts||[]).forEach(function(q){
-          block+='<div data-deck="'+esc(q.name)+'" style="cursor:pointer;padding-left:16px;color:#5c6a62">· '+esc(q.name)+' '+q.players+'</div>';
+          block+='<div data-deck="'+esc(q.name)+'" style="cursor:pointer;padding-left:16px;color:#5c6a62">· '+esc(q.name)+' <span class="slice-count">'+q.players+'</span></div>';
         });
       }
-      html+=block+'</div>';
+      html+=block+'</section>';
     });
     html+='</div>';
     var bd='';
@@ -412,7 +486,7 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='roster
       if(s.kind==='other'){
         bd+='<div style="break-inside:avoid;margin-bottom:10px"><b style="color:#173529;cursor:pointer" data-deck="'+esc(s.name)+'">其他</b> <span style="color:#65776b">'+s.players+'人</span>';
         (s.parts||[]).forEach(function(q){
-          bd+='<div data-deck="'+esc(q.name)+'" style="cursor:pointer;color:#3c4f45;padding:1px 0">· '+esc(q.name)+' '+q.players+'</div>';
+          bd+='<div data-deck="'+esc(q.name)+'" style="cursor:pointer;color:#3c4f45;padding:1px 0">· '+esc(q.name)+' <span class="slice-count">'+q.players+'</span></div>';
         });
         bd+='</div>';
         return;
@@ -426,17 +500,49 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='roster
       }
       bd+='</div>';
     });
-    box.innerHTML='<div style="width:100%">'+svg+'</div>'+html;
+    box.innerHTML=svg;
+    resizePie();
+    box.querySelectorAll('.slice-art').forEach(image=>{
+      image.addEventListener('load',()=>image.classList.add('is-loaded'),{once:true});
+      image.setAttribute('href',image.dataset.href);
+    });
+    const detailHost=document.getElementById('deckPieDetails');
+    detailHost.innerHTML=html;
+    for(const group of detailHost.querySelectorAll('.pie-slice-group')){
+      const entries=[...group.querySelectorAll('[data-deck]')];
+      if(entries.length<=3)continue;
+      const button=el('button','展开全部（'+entries.length+'）');
+      button.type='button';button.dataset.uiButton='ui-text';button.setAttribute('aria-expanded','false');
+      entries.slice(3).forEach(row=>row.hidden=true);
+      button.onclick=()=>{
+        const expanded=button.getAttribute('aria-expanded')==='true';
+        entries.slice(3).forEach(row=>row.hidden=expanded);
+        button.setAttribute('aria-expanded',String(!expanded));
+        button.textContent=expanded?'展开全部（'+entries.length+'）':'收起';
+      };
+      group.append(button);
+    }
+
+    detailHost.hidden=false;
     box.setAttribute('data-single-pie','1');
-    var legend=document.getElementById('deckPieLegend'); if(legend) legend.replaceChildren();
+    var legend=document.getElementById('deckPieLegend');
+    legend.replaceChildren(...items.map(item=>{
+      const row=el('button',undefined,'pie-legend-row');
+      row.type='button';
+      row.dataset.deck=item.name;
+      row.setAttribute('aria-pressed',String(item.sel));
+      const dot=el('i');dot.style.background=item.color;
+      row.append(dot,el('b',item.name),el('span',item.players+' 人 · '+item.percent+'%'));
+      return row;
+    }));
     var note=document.getElementById('deckPieNote');
     if(note){var base='≥5% 单独成片，其余并入「其他」；外环嵌套 >4% 的组内卡组与相邻大类交集；卡图只取卡框内插画。';
       var gs=window.__pieGroup; note.textContent=base+(gs?(' · 已筛：'+gs.label+'（合并块 '+gs.names.length+' 个卡组，再点一次取消）'):'');
     }
-    box.onclick=function(ev){
+    box.onclick=legend.onclick=detailHost.onclick=function(ev){
       var node=ev.target;
-      while(node&&node!==box&&!(node.getAttribute&&node.getAttribute('data-deck'))) node=node.parentNode;
-      if(!node||node===box) return;
+      while(node&&node!==ev.currentTarget&&!(node.getAttribute&&node.getAttribute('data-deck'))) node=node.parentNode;
+      if(!node||node===ev.currentTarget) return;
       var name=node.getAttribute('data-deck');
       if(!name) return;
       var raw=node.getAttribute('data-group');
@@ -473,4 +579,4 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='roster
   };
 })();
 </script>
-<script src="/statistics/assets/statistics_nav.js"></script></html>
+<script src="/statistics/assets/statistics_nav.js?v=20261124ui1"></script></html>

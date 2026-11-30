@@ -64,12 +64,14 @@ def validate_build(cards, inferred_cards=(), mapping=None, completeness=None):
                 banlist_status='unverified_missing_version', summary=summary)
 
 
-def query(db, replay_root, now, player, digest=None, scope='build',allowed_digests=None,history_digests=None):
+def query(db, replay_root, now, player, digest=None, scope='build',allowed_digests=None,history_digests=None,*,side_plan_only=False):
     if not isinstance(player, str) or not player.strip() or len(player) > 128 or scope not in ('build', 'player'):
         raise ValueError('invalid_player_or_scope')
     # 玩家名允许首尾空格；统一按去边界空格后的名字查，显示也用同一份。
     player = player.strip()
-    basis, latest, people = population(db, replay_root, now, player=player,allowed_digests=allowed_digests)
+    basis, latest, people = population(db, replay_root, now, player=player,allowed_digests=allowed_digests,
+                                      resolve_rank=not side_plan_only,latest_details_only=side_plan_only,
+                                      light_build=side_plan_only)
     rows = [r for r in basis['views'] if r['player'].strip() == player]
     selected = next((r for r in rows if r['digest'] == digest), None) if digest else latest.get(player)
     if selected is None:
@@ -127,12 +129,12 @@ def query(db, replay_root, now, player, digest=None, scope='build',allowed_diges
                             game_no=meta[1] if meta and meta[1] > 0 else None,
                             session_id=meta[0] if meta else None))
     groups={}
+    rows_by_digest={r['digest']:r for r in rows}
     for match in matches:
-        row=next(r for r in rows if r['digest']==match['digest'])
+        row=rows_by_digest[match['digest']]
         key=group_key(row)
         groups.setdefault(key,[]).append(match)
     match_groups=[]
-    rows_by_digest={r['digest']:r for r in rows}
     for key, games in groups.items():
         games.sort(key=lambda g:(g['game_no'] if g['game_no'] is not None else 10000,g['recorded_at'],g['digest']))
         match_deck_names(games)
@@ -158,6 +160,12 @@ def query(db, replay_root, now, player, digest=None, scope='build',allowed_diges
                                  missing_game_numbers=missing,sequence_ambiguous=any(len(v)>1 for v in by_no.values()),
                                  recorded_at=max(g['recorded_at'] for g in games)))
     match_groups.sort(key=lambda g:g['recorded_at'],reverse=True)
+    if side_plan_only:
+        return dict(generated_at=now, person=dict(player=player, deck_type=selected['deck_type']),
+                    selected=dict(digest=selected['digest'], recorded_at=selected['recorded_at'],
+                                  observation_kind=person['observation_kind'] if selected['digest'] ==
+                                  latest.get(player, {}).get('digest') else 'historical_observation'),
+                    match_groups=match_groups)
     from .statistics_recording_names import decorate
     decorate(db,matches)
     view_deck_types = {}

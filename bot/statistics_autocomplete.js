@@ -115,11 +115,11 @@
     tools.className = 'statistics-deck-actions';
     confirm.type = no60.type = 'button';
     confirm.textContent = '确定';
-    no60.title = '排除名称以 60 开头的卡组';
+    no60.title = '不统计 60 张主卡组';
     const excluded = () => no60.getAttribute('aria-pressed') === 'true';
+    no60.textContent = '排除 60 卡组';
     const setExcluded = value => {
       no60.setAttribute('aria-pressed', String(value));
-      no60.textContent = value ? '清除60 · 已开启' : '清除60';
     };
     setExcluded(false);
     const control = attach(input, {
@@ -213,6 +213,7 @@
     const clear = document.createElement('button');
     clear.type = 'button';
     clear.textContent = '清空';
+    clear.dataset.uiButton='ui-text';
     filter.tools.append(clear);
     filter.tools.after(chips);
     function reset() { filter.reset(); picks.clear(); exact = true; expanded = false; render(); }

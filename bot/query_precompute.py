@@ -10,7 +10,9 @@ import hashlib
 import json
 import os
 import time
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 CACHE_VERSION = 1
 MISS = object()
@@ -53,7 +55,7 @@ def read_precomputed(data_dir, player: str, latest_replay_at: float = 0):
 
 
 def write_precomputed(data_dir, player: str, payload, latest_replay_at: float = 0,
-                      ttl_seconds: int = 86400) -> Path:
+                      ttl_seconds: int = 86400, *, snapshot_started_at: float | None = None) -> Path:
     path = cache_path(data_dir, player)
     path.parent.mkdir(parents=True, exist_ok=True)
     now = time.time()
@@ -64,13 +66,86 @@ def write_precomputed(data_dir, player: str, payload, latest_replay_at: float = 
         fetched_at=now,
         expires_at=now + max(60, int(ttl_seconds)),
         latest_replay_at=float(latest_replay_at or 0),
+        snapshot_started_at=snapshot_started_at,
         payload=payload,
     )
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
+    # A foreground and background process can publish the same player. Only
+    # lock the final publish, and do not overwrite a newer snapshot.
+    try:
+        import fcntl
+    except ImportError:
+        fcntl = None
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", dir=path.parent, prefix=path.name + ".",
+                                suffix=".tmp", encoding="utf-8", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(doc, stream, ensure_ascii=False)
+        with (path.parent / ".write.lock").open("a") if fcntl else nullcontext() as lock:
+            if lock is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            if snapshot_started_at is not None:
+                try:
+                    previous = json.loads(path.read_text(encoding="utf-8"))
+                    if (isinstance(previous, dict) and previous.get("version") == CACHE_VERSION
+                            and previous.get("player") == str(player)
+                            and float(previous["expires_at"]) > now
+                            and float(previous.get("snapshot_started_at") or previous["fetched_at"])
+                            > snapshot_started_at):
+                        return path
+                except (OSError, ValueError, TypeError, KeyError):
+                    pass
+            os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return path
+
+
+def latest_replay_at(db, player):
+    row = db.execute('SELECT MAX(recorded_at) FROM replays WHERE focus_player=?',
+                     (player,)).fetchone()
+    return float(row[0] or 0)
+
+
+def read_build(db, data_dir, player, latest, now, *, allow_negative=False):
+    payload = read_precomputed(data_dir, player, latest)
+    if payload is None and allow_negative:
+        return None
+    if not isinstance(payload, dict):
+        return MISS
+    source = payload.get('source')
+    if not isinstance(source, dict) or not isinstance(source.get('digest'), str):
+        return MISS
+    # An unchanged replay timestamp does not keep a dropped, expired or
+    # explicitly excluded source eligible.
+    eligible = db.execute(
+        "SELECT 1 FROM stat_views v JOIN stat_games g ON g.digest=v.digest "
+        "JOIN stat_current_top100 m ON m.player=v.player "
+        "WHERE v.digest=? AND v.player=? AND g.expires_at>? "
+        "AND NOT EXISTS (SELECT 1 FROM stat_exclusions e "
+        "WHERE e.digest=v.digest AND (e.player='' OR e.player=v.player) "
+        "AND e.scope='default')",
+        (source['digest'], player.strip(), float(now)),
+    ).fetchone()
+    return payload if eligible is not None else MISS
+
+
+def collect_build(db, data_dir, replay_root, now, player):
+    """Compute the normal web payload and names using the caller's read transaction."""
+    from .statistics_dashboard import query
+    from .web_perf_metrics import measure
+    with measure('build_query_ms'):
+        result = query(db, replay_root, now, player)
+    if result:
+        from .card_search import card_name
+        from .statistics_card_names import index
+        with measure('build_card_names_ms'):
+            names = index(data_dir)
+            for card in result.get('cards', []):
+                info = names.get(str(card['code']), {})
+                card['name'] = card_name(info) if info else '卡名暂缺'
+    return result
 
 
 def cleanup(data_dir, days: int = 7) -> int:

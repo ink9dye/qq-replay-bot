@@ -23,13 +23,14 @@ from urllib.parse import urlsplit
 from .card_extras import CardExtras
 from .account_guard import webui_login_id
 from .card_search import CardReply, CardSearch
-from .player_history import PlayerHistory
+from .qq_history_reply import QQPlayerHistory
 from .price_reservations import PriceReservations
 from .commands import HELP, PRICE_HELP, parse_command
 from .roles import normalize_roles
 from .replay_window import REPLAY_WINDOW_SECONDS, replay_in_window
 from .qq import OneBotClient, event_text, group_command_text
-from .qq_diagnostics import observe, observed_lock, observed_thread, phase
+from .qq_diagnostics import (observe, observed_lock, observed_thread, phase,
+                             active_diagnostics, command_operation)
 from .share import ShareApp, ShareServer, format_time, safe_replay_file
 from .store import Store
 from .watch_core import (
@@ -123,15 +124,15 @@ SLOW_COMMAND_HINTS = {
     "card_next": "正在读取下一页卡片候选。",
     "stats_page": "正在生成统计链接，约几秒…",
     "replays": "正在读取录像目录，约几秒…",
-    "top100_pie": "前百饼图生成中，约几秒…",
+    "top100_pie": "正在读取前百饼图，完成后发到这里。",
     "ocg_pie": "正在读取OCG赛事饼图，首次获取约需几十秒…",
     "card_usage": "使用量统计中，约几秒…",
     "card_flow": "单卡流向统计中，约几秒…",
-    "card_winrate": "单卡胜率统计中，约几秒…",
+    "card_winrate": "单卡胜率统计中，约几秒；完成后合并为一条聊天记录。",
     "card_search": "查卡中，完成后把结果发到这里。",
     "top100_deck": "前百构筑请求已收到，按顺序处理；完成后把结果发到这里。",
     "side_plan": "换备统计中，约几秒…",
-    "game_winrate": "对局胜率统计中，约几秒…",
+    "game_winrate": "胜率统计中，约几秒…",
 }
 
 # 「绑定mc」后再发玩家名的等待时间：只认同一 QQ 号的下一条文字消息。
@@ -274,6 +275,27 @@ def _enroll_reply(result: dict, code_hours: int) -> str:
     return "查询服务暂不可用，请稍后再试。"
 
 
+def _profile_body(reply, player):
+    lines = str(reply).splitlines()
+    return '\n'.join(line.replace(f'录像 {player}', '录像 玩家名') for line in lines
+                     if line != f'玩家：{player}'
+                     and not line.startswith((f'{player} · ', '口径：')))
+
+
+def _profile_preview(player, recent, monthly, deck):
+    first = [player]
+    if recent.get('rank'):
+        first.append(f"#{recent['rank']}")
+    if recent.get('score') is not None:
+        first.append(f"{recent['score']:.0f}分")
+    if recent.get('rate') is not None:
+        first.append(f"近{recent['sample']}局 {recent['rate']:.0f}%")
+    second = [deck] if deck else []
+    if monthly.get('delta') is not None:
+        second.append(f"{monthly['month']}月 {monthly['delta']:+d}")
+    return '\n'.join(' · '.join(parts) for parts in (first, second) if parts)
+
+
 class BotService:
     def __init__(self, config: dict, root: Path, clock=None, roles=None):
         # roles=None 仍是全开；拆分后每个进程只跑自己的任务，但共用同一个库。
@@ -362,7 +384,7 @@ class BotService:
         self.card_extras = CardExtras(self.data_dir, self.card_search)
         from .ocg_pie import OcgPie
         self.ocg_pie = OcgPie(self.data_dir)
-        self.player_history = PlayerHistory(log=self.write_log)
+        self.player_history = QQPlayerHistory(log=self.write_log)
         # 价格库可能被 price-watch 占用：不在这里打开，第一次用到“预定”时再连。
         self._price_db = (self.config.get("price_watch") or {}).get("db")
         self._price_reservations = None
@@ -404,16 +426,17 @@ class BotService:
         owners = {str(x) for x in (cfg.get("private_users") or [])}
         return str(user_id) in owners
 
-    def help_text(self, user_id, conversation: str = "") -> str:
+    def help_text(self, user_id, conversation: str = "", category: str = "") -> str:
         """帮助清单：保密功能只对名单内的群/人显示（与令牌分发同一份名单）。"""
         from .watch_token_command import confidential_allowed
-        text = HELP
+        from .help import detail
+        text = detail(category) if category else HELP
         if not confidential_allowed(self, user_id, conversation):
             text = "\n".join(line for line in text.splitlines()
                              if not line.startswith(("统计：", "观战设备：", "统计对局：",
                                                      "开通查询：", "令牌分发：")))
         from .watch_token_command import delegated_user
-        if delegated_user(user_id) and confidential_allowed(self, user_id, conversation):
+        if category in ("", "查玩家") and delegated_user(user_id) and confidential_allowed(self, user_id, conversation):
             text += "\n管理员代开通：令牌分发 QQ号；开通查询 QQ号。结果私聊发给发出命令的管理员。"
         return text
 
@@ -684,7 +707,7 @@ class BotService:
         return f"🎲 掷出了 {random.randint(1, 6)} 点"
 
     @observe('handler')
-    def handle_text(self, user_id, text: str, conversation: str = "", *, parsed_history=None) -> str:
+    def handle_text(self, user_id, text: str, conversation: str = "", *, parsed_history=None, history_prepare=False) -> str:
         user = str(user_id)
         from .private_commands import dispatch
         handled, private_reply = dispatch(self,user,text,conversation)
@@ -702,7 +725,7 @@ class BotService:
                                         and confidential_allowed(self, user, conversation, op))))
         if not self.authorized(user) and not confidential_access:
             if command.get("op") == "help":
-                text = self.help_text(user, conversation)
+                text = self.help_text(user, conversation, command.get("category", ""))
                 return text + "\n\n你还没有使用权限，不能订阅或查看录像。"
             return "你没有使用权限，不能订阅或查看录像。"
         # 「绑定mc」后的下一条文字：同一个人、短窗口内，优先当作 MC 玩家名。
@@ -715,7 +738,7 @@ class BotService:
             if op in ("empty", "unknown"):
                 return self._bind_mc(user, stripped)
         if op == "help":
-            return self.help_text(user, conversation)
+            return self.help_text(user, conversation, command.get("category", ""))
         if op == "query_enroll":
             from .watch_token_command import confidential_allowed
             target = command.get("target")
@@ -750,6 +773,8 @@ class BotService:
             player, error = self._player_or_self(user, command.get("player"), label)
             if error:
                 return error
+            if history_prepare:
+                return player, command
             if command.get("month_start") is not None:
                 return self.player_history.handle_monthly(player, month_start=command["month_start"])
             if command.get("monthly"):
@@ -776,6 +801,15 @@ class BotService:
             return self._top100_rank_build_text(user, command["rank"])
         if op == "top100_deck":
             return self._top100_deck_text(user, command["keyword"], conversation)
+        if op == "top20_decks":
+            from .qq_profile_cache import load_roster_index
+
+            roster = load_roster_index(self.data_dir, self.clock())
+            leaders = sorted((row for row in roster or [] if 1 <= row["rank"] <= 20),
+                             key=lambda row: row["rank"])
+            if [row["rank"] for row in leaders] != list(range(1, 21)):
+                return "前20名的完整榜单暂不可用，请稍后再查。"
+            return "\n".join(f"#{row['rank']} {row['player']}【{row['deck_type']}】" for row in leaders)
         if op == "top100_pie":
             return self._top100_pie_reply()
         if op == "ocg_pie":
@@ -885,7 +919,7 @@ class BotService:
                 return error
             return self._side_plan_text(player)
         if op == "game_winrate":
-            player, error = self._player_or_self(user, command.get("player"), "对局胜率")
+            player, error = self._player_or_self(user, command.get("player"), "胜率")
             if error:
                 return error
             return self._game_winrate_text(player)
@@ -1104,13 +1138,80 @@ class BotService:
             return (str(user_id), player, None)
 
 
+    def _deck_build_text_cached(self, user_id, player, cached):
+        """用 qq-profiles 的构筑快照出文字；分享链接仍按当前用户实时生成。"""
+        result = cached.get('result') or {}
+        image = cached.get('image')
+        deck_ids = cached.get('deck_ids') or []
+        if not result or not image or not deck_ids:
+            return None
+        now = float(self.clock())
+        public_ready = bool(self.share.public_base())
+        with phase('deck_visible_replays'):
+            rows = [row for row in (self.visible_replays(user_id, player) or [])
+                    if safe_replay_file(self.replay_root, row['rel_path'])]
+        try:
+            with phase('deck_share_link'):
+                link = self.share.create_link(
+                    user_id, player, [row['id'] for row in rows],
+                    now - REPLAY_WINDOW_SECONDS, deck_replay_ids=deck_ids)
+        except Exception:
+            return "分享链接暂时生成失败，请稍后再试。"
+        if not link.get('public'):
+            public_ready = False
+        inferred = result.get('inferred_side') or {}
+        include_inferred = bool(inferred.get('cards')) and not inferred.get('conflict')
+        ydk_url = (link['url'].rstrip('/') + '/build-ydk' + ('?inferred=1' if include_inferred else '')
+                   if link.get('url') else '')
+        if not inferred.get('cards'):
+            ydk_note = ''
+        elif include_inferred:
+            ydk_note = '（含推测 Side）'
+        else:
+            ydk_note = '（推测 Side 有冲突，未并入）'
+        ydk_line = (f"YDK：{ydk_url}{ydk_note}" if public_ready and ydk_url
+                    else "YDK：公网暂未连接，链接暂不可用（构筑图仍见下）")
+        selected = result.get('selected') or {}
+        person = result.get('person') or {}
+        recorded = selected.get('recorded_at')
+        with phase('deck_rank_lookup'):
+            rank = self._top100_rank(player)
+        rank_line = f"排名：#{rank}\n" if rank else ""
+        text = (f"玩家：{player}\n"
+                f"{rank_line}"
+                f"卡组：{person.get('deck_type') or '未识别'}\n"
+                f"观测小局：{format_time(recorded) if recorded else '时间未知'}\n"
+                f"{ydk_line}")
+        if link.get('expires_at'):
+            text += (f"\n链接最晚到期：{format_time(link['expires_at'])}"
+                     f"（最长 {self.link_hours:g} 小时；构筑图见下）")
+        else:
+            text += "\n构筑图见下"
+        if selected.get('observation_kind') != 'confirmed_first_game':
+            text += '\n此图为当前观测构筑，首局尚未确认。'
+        return CardReply(text, 'base64://' + base64.b64encode(image).decode('ascii'))
+
     def _deck_build_text(self, user_id: str, player: str):
         """构筑 玩家名：最新构筑图（base64）+ 本链接的 ydk 下载地址。"""
         cache_key = self._deck_cache_key(user_id, player)
         cached = self._deck_cache.get(cache_key)
         if cached and time.monotonic() - cached[0] < 3600:
+            self._record_cache('deck_build', 'hit')
             with phase('deck_cache_hit'):
                 return cached[1]
+        try:
+            from . import qq_profile_cache
+            disk = qq_profile_cache.load_build(self.data_dir, player, self.clock())
+            if disk is not None:
+                latest = qq_profile_cache.latest_record(self.store.path, player)
+                if latest <= float(disk.get('latest_recorded_at') or disk.get('built_at') or 0):
+                    reply = self._deck_build_text_cached(user_id, player, disk)
+                    if reply is not None:
+                        self._record_cache('deck_build', 'hit')
+                        return reply
+        except Exception:
+            disk = None
+        self._record_cache('deck_build', 'miss')
         with phase('deck_index_replays'):
             self.index_player_replays(player)
         from .match_history import recover_sessions_from_prefix
@@ -1186,10 +1287,12 @@ class BotService:
                 f"{rank_line}"
                 f"卡组：{person.get('deck_type') or '未识别'}\n"
                 f"观测小局：{format_time(recorded) if recorded else '时间未知'}\n"
-                f"{ydk_line}\n"
-                f"链接最晚到期：{format_time(link['expires_at'])}（最长 {self.link_hours:g} 小时；构筑图见下）"
-                if link.get('expires_at') else
-                f"{ydk_line}\n构筑图见下")
+                f"{ydk_line}")
+        if link.get('expires_at'):
+            text += (f"\n链接最晚到期：{format_time(link['expires_at'])}"
+                     f"（最长 {self.link_hours:g} 小时；构筑图见下）")
+        else:
+            text += "\n构筑图见下"
         if selected.get('observation_kind') != 'confirmed_first_game':
             text += '\n此图为当前观测构筑，首局尚未确认。'
         reply = CardReply(text, image_url)
@@ -1198,40 +1301,72 @@ class BotService:
             self._deck_cache[cache_key] = (time.monotonic(), reply)
             while len(self._deck_cache) > 32:
                 self._deck_cache.pop(next(iter(self._deck_cache)))
+            try:
+                from . import qq_profile_cache
+                payload = dict(built_at=now,
+                               latest_recorded_at=qq_profile_cache.latest_record(self.store.path, player),
+                               result=qq_profile_cache.trim_build(result), deck_ids=deck_ids)
+                qq_profile_cache.save_build(self.data_dir, player, payload, blob)
+            except Exception:
+                pass
         return reply
 
     def _side_plan_text(self, player: str):
-        """换备：每个具体对手卡组按先后攻各取最近一局有效 Side。"""
-        from .statistics_side_recent import query as side_plan_query, format_text
+        from . import qq_profile_cache, qq_side_reply
+
+        try:
+            cached = qq_profile_cache.load_section(self.data_dir, player, 'side', self.clock())
+            if (cached and cached.get('format') == qq_side_reply.CACHE_FORMAT
+                    and isinstance(cached.get('reply_pages'), list) and cached['reply_pages']):
+                self._record_cache('side_plan', 'hit')
+                pages = cached['reply_pages']
+                return pages[0] if len(pages) == 1 else TextPages(pages)
+        except Exception:
+            pass
         try:
             with closing(sqlite3.connect(self.store.path.resolve().as_uri() + '?mode=ro',
                                          uri=True, timeout=5)) as db:
                 db.row_factory = sqlite3.Row
                 db.execute('BEGIN')
-                plan = side_plan_query(db, self.replay_root, float(self.clock()), player, latest_side_only=True)
+                plan = qq_side_reply.collect(db, self.replay_root, float(self.clock()), player)
         except (sqlite3.Error, OSError):
             return "换备统计暂时读取失败，请稍后再试。"
         if plan is None:
-            return f"没有找到 {player} 的有效构筑（最近28天没有可用录像）。"
-        from .statistics_card_names import index as name_index
-        from .card_search import card_name
-        names = name_index(self.data_dir)
-        def name_for(code):
-            info = names.get(str(code))
-            return card_name(info) if info else '#%d' % int(code)
-        pages = format_text(plan, name_for)
+            return f"最近28天没有找到 {player} 的有效构筑。请核对玩家名后再试。"
+        pages = qq_side_reply.messages(plan, qq_side_reply.card_labels(self.data_dir))
+        try:
+            qq_profile_cache.save_section(self.data_dir, player, 'side',
+                {'format': qq_side_reply.CACHE_FORMAT, 'reply_pages': pages}, self.clock())
+            self._record_cache('side_plan', 'miss')
+        except Exception:
+            pass
         return pages[0] if len(pages) == 1 else TextPages(pages)
 
     def _game_winrate_text(self, player: str):
         """对局胜率：主卡/Side×先/后攻小局胜率 + 对饼图Top5卡组的大局胜率。"""
         from .game_winrate import collect, message
         try:
+            from . import qq_profile_cache
+            cached = qq_profile_cache.load_section(self.data_dir, player, 'winrate', self.clock())
+            if cached and isinstance(cached.get('payload'), dict):
+                self._record_cache('game_winrate', 'hit')
+                return message(cached['payload'], now=self.clock())
+        except Exception:
+            pass
+        try:
             payload = collect(self.store.path, self.replay_root, self.clock(), player)
         except ValueError as exc:
-            return f"对局胜率查询失败：{exc}"
+            return f"胜率查询失败：{exc}"
         except (sqlite3.Error, OSError):
             return "对局统计暂时读取失败，请稍后重试。"
-        return message(payload)
+        text = message(payload, now=self.clock())
+        try:
+            from . import qq_profile_cache
+            qq_profile_cache.save_section(self.data_dir, player, 'winrate', {'payload': payload}, self.clock())
+            self._record_cache('game_winrate', 'miss')
+        except Exception:
+            pass
+        return text
 
     def _replay_text(self, user_id: str, player: str) -> str:
         self.index_player_replays(player)
@@ -1521,9 +1656,18 @@ class BotService:
         return removed
 
     def sync_replay_facts(self) -> int:
-        """只同步新增或证据/解析已改变的文件；查询始终另行检查原始到期时间。"""
+        """只同步新增、版本过旧或证据/解析已改变的文件；查询始终另行检查原始到期时间。
+
+        2026-11-30：库内事实已是当前解析版本（report_version>=VERSION）时跳过重导。
+        此前每次重启都会把 5 万多场全部重新解析、写库，耗时约 1 小时并与清理争锁；
+        事实变化由入库/证据钩子处理，解析版本升级后这些行会因版本落后而自动补导。
+        需要强制全量重扫时设 YGOPRO_FORCE_FACTS_RESYNC=1。
+        """
+        from .replay_analysis import VERSION
         from .share import safe_replay_file
         from .statistics_import import load_report, signature
+        force = os.environ.get('YGOPRO_FORCE_FACTS_RESYNC') == '1'
+        versions = self.store.fact_versions()
         updated = 0
         existing = set()
         now = float(self.clock())
@@ -1531,6 +1675,8 @@ class BotService:
             identifier = replay['id']
             existing.add(identifier)
             if not replay_in_window(replay, now):
+                continue
+            if not force and versions.get(replay['digest'], -1) >= VERSION:
                 continue
             path = safe_replay_file(self.replay_root, replay['rel_path'])
             if path is None:
@@ -1628,12 +1774,10 @@ class BotService:
         while True:
             try:
                 await asyncio.to_thread(self.cleanup_old_files)
-                from retention_policy import next_cleanup_delay
-                delay = await asyncio.to_thread(next_cleanup_delay, float(self.clock()),
-                                                self.replay_root, self.deck_dir,
-                                                self.store.all_replays())
-                from .copy_retention import next_delay
-                delay=min(delay,await asyncio.to_thread(next_delay,self.data_dir,float(self.clock())))
+                from retention_policy import next_daily_sweep
+                delay = next_daily_sweep(float(self.clock()))
+                self.write_log(
+                    f"保留期批量清理完成，下次约 {int(delay // 60)} 分钟后（每日 03:50）；进程重启会先补跑一次")
             except Exception as exc:
                 self.write_log(f"清理旧文件失败：{exc}")
                 delay = 60
@@ -1786,6 +1930,14 @@ class BotService:
         deck_selection = bool(pending and answer.isascii() and answer.isdigit()
                               and int(answer) in pending.get('players', {})
                               and self.clock() - pending['time'] <= 300)
+        # 数字/next 选择类消息在 qq 层记成 unknown；这里把标签补成真实语义，
+        # 让后台任务和后续阶段能归因（不改业务行为）。
+        if deck_selection:
+            command_operation.set('deck_select')
+        elif (parsed_command.get('op') in (None, 'unknown', 'error')
+              and (answer.isdigit() or answer.casefold() == 'next')
+              and self.card_search.has_candidates(pending_key, max_age=120)):
+            command_operation.set('card_select')
         # 没写玩家名时先确认已绑定，避免先回“查询中”再回“未绑定”。
         if (self.authorized(user_id) and not deck_selection
                 and parsed_command.get('op') in _PLAYER_DEFAULT_LABELS
@@ -2105,12 +2257,63 @@ class BotService:
             return reply
         return reply
 
+    def _card_snapshot_inputs(self, card_name=None, *, code=None):
+        """前百人口快照的读取入口；快照不可用时返回 None，由原路径兜底。"""
+        from . import qq_card_cache
+        try:
+            return qq_card_cache.inputs_for(self.store.path, self.data_dir, self.clock(),
+                                            card_name, code=code)
+        except Exception:
+            return None
+
+    def _record_cache(self, cache, outcome, code=None):
+        """观测打点：缓存命中/未命中（不改业务行为；供 qq_weekly_report 统计命中率）。"""
+        try:
+            diagnostics = active_diagnostics.get()
+            if diagnostics is None:
+                return
+            diagnostics.record('cache_result', operation=command_operation.get() or 'unknown',
+                               cache=str(cache), outcome=outcome, code=code)
+        except Exception:
+            pass
+
+    def _card_fast_reply(self, command):
+        """锁外快路径：只读快照/胜率档案；未命中返回 None，交给原慢命令队列。"""
+        from . import qq_card_cache
+        op = command.get('op')
+        name = command.get('name') or ''
+        if op == 'card_usage':
+            inputs = self._card_snapshot_inputs(name)
+            if inputs is None:
+                self._record_cache('card_usage', 'miss')
+                return None
+            self._record_cache('card_usage', 'hit')
+            return self._card_usage_reply(name, load_inputs=lambda value=inputs: value)
+        if op == 'card_flow':
+            inputs = self._card_snapshot_inputs(name)
+            if inputs is None:
+                self._record_cache('card_flow', 'miss')
+                return None
+            self._record_cache('card_flow', 'hit')
+            return self._card_flow_reply(name, load_inputs=lambda value=inputs: value)
+        if op == 'card_winrate':
+            payload, code = qq_card_cache.winrate_get(
+                self.store.path, self.data_dir, self.clock(), name)
+            if payload is None:
+                self._record_cache('card_winrate', 'miss', code=code)
+                return None
+            self._record_cache('card_winrate', 'hit', code=code)
+            return self._card_winrate_pages(payload)
+        return None
+
     def _card_query_reply(self, session_key, action, value="", purpose=None):
-        from .card_search import card_name
-        reply = self.card_search.handle(session_key, action, value, purpose=purpose)
+        from .card_search import card_name, compact_lookup_reply
+        reply = self.card_search.handle(session_key, action, value, purpose=purpose, localized_image=True)
         card = getattr(reply, 'selected_card', None)
         purpose = getattr(reply, 'purpose', None)
-        if not card or not purpose:
+        if not purpose:
+            return compact_lookup_reply(reply, self.card_extras._select_table)
+        if not card:
             return reply
         code = str(int(card['id']))
         handlers = (('使用量', 'card_usage', self._card_usage_reply),
@@ -2136,9 +2339,13 @@ class BotService:
                     if op == 'card_winrate':
                         result = handler(code)
                     else:
-                        result = handler(code, load_inputs=load_inputs)
-                for page in getattr(result, 'pages', None) or [result]:
-                    sections.append({'text': f'【{title}】\n{page}',
+                        snapshot_inputs = self._card_snapshot_inputs(code=code)
+                        result = handler(code, load_inputs=(lambda value=snapshot_inputs: value)
+                                         if snapshot_inputs is not None else load_inputs)
+                for page in (getattr(result, 'forward_cards', None)
+                             or getattr(result, 'pages', None) or [result]):
+                    text_page = page.get('text') if isinstance(page, dict) else page
+                    sections.append({'text': f'【{title}】\n{text_page}',
                                      'images': list(getattr(result, 'image_urls', None) or [])})
             except Exception as exc:
                 self.write_log(f"卡片资料 {title} 读取失败：{type(exc).__name__}: {exc}")
@@ -2149,6 +2356,10 @@ class BotService:
 
     def _card_flow_reply(self, card_name, *, load_inputs=None):
         from .card_flow import render_flow
+        if load_inputs is None:
+            snapshot_inputs = self._card_snapshot_inputs(card_name)
+            if snapshot_inputs is not None:
+                load_inputs = lambda value=snapshot_inputs: value
         try:
             pages, data = render_flow(self.store.path, self.data_dir, self.clock(), card_name,
                                 load_inputs=load_inputs)
@@ -2172,16 +2383,52 @@ class BotService:
                 f"{pages_text}；主卡/换入/合计均保留，条内数字为人数。")
         return CardReply(text, image_urls=image_urls)
 
+    def _card_winrate_pages(self, payload):
+        from .card_winrate import messages
+        from .reply_format import BEIJING
+        generated = payload.get('generated_at')
+        footer = (f"数据时间 {datetime.fromtimestamp(generated, BEIJING):%m-%d %H:%M}"
+                  if generated else None)
+        pages = messages(payload, footer=footer)
+        # 使用/起手两条结果合成一条聊天记录，避免群里连续刷两条。
+        reply = CardReply('\n\n'.join(pages))
+        reply.forward_cards = [{'text': page} for page in pages]
+        return reply
+
     def _card_winrate_reply(self, card_name):
-        from .card_winrate import collect, messages
+        from . import qq_card_cache
+        from .card_winrate import collect, shrink
+        payload, code = qq_card_cache.winrate_get(
+            self.store.path, self.data_dir, self.clock(), card_name)
+        if payload is not None:
+            return self._card_winrate_pages(payload)
         try:
-            payload = collect(self.store.path, self.replay_root, self.clock(), card_name)
+            # 现场补算按 20 行算，档案 payload 取前 5 行、payload20 给网页/安卓（结构与 QQ 相同）。
+            if code:
+                payload = collect(self.store.path, self.replay_root, self.clock(),
+                                  code=int(code), limit=20)
+            else:
+                payload = collect(self.store.path, self.replay_root, self.clock(), card_name,
+                                  limit=20)
         except ValueError as exc:
             return f"单卡胜率查询失败：{exc}"
-        return TextPages(messages(payload))
+        if code is None:
+            try:
+                code = int(payload.get('card') or 0)
+            except (TypeError, ValueError):
+                code = None
+        display = shrink(payload, 5)
+        if code:
+            qq_card_cache.winrate_put(self.store.path, code, display, self.clock(),
+                                      payload20=payload)
+        return self._card_winrate_pages(display)
 
     def _card_usage_reply(self, card_name, *, load_inputs=None):
         from .card_usage_pie import render
+        if load_inputs is None:
+            snapshot_inputs = self._card_snapshot_inputs(card_name)
+            if snapshot_inputs is not None:
+                load_inputs = lambda value=snapshot_inputs: value
         try:
             blob, data = render(self.store.path, self.data_dir, self.clock(), card_name,
                                 load_inputs=load_inputs)
@@ -2217,13 +2464,16 @@ class BotService:
         return CardReply(text, image_url)
 
     def _top100_pie_reply(self):
-        from .top100_pie import render
-        parts, data = render(self.store.path, self.replay_root, self.clock())
-        urls = ["base64://" + base64.b64encode(parts[name]).decode("ascii")
-                for name in ("pie", "legend") if parts.get(name)]
-        text = (f"前100卡组分布（有档案 {data['covered']}/{data['current']} 人，"
-                f"已识别 {len(data['items'])} 类）")
-        return CardReply(text, image_urls=urls)
+        from .qq_pie_reply import load
+
+        cached = load(self.store.path, self.clock())
+        if cached is None:
+            return "前百饼图尚无可用成品，后台会排队刷新，请稍后查询。"
+        text, parts = cached
+        urls = ["base64://" + base64.b64encode(part).decode("ascii") for part in parts]
+        reply = CardReply(text, image_urls=urls)
+        reply.image_first = True
+        return reply
 
     def _top100_latest_views(self):
         from . import deck_naming
@@ -2245,16 +2495,30 @@ class BotService:
 
 
     def _top100_deck_text(self, user: str, keyword: str, conversation: str = "") -> str:
-        from . import deck_naming
-        with closing(deck_naming.connect(self.store.path, readonly=True)) as db:
-            roster = deck_naming.roster(db)
-        views = self._top100_latest_views()
+        from . import qq_profile_cache
         wanted = keyword.strip().lower()
         hits = []
-        for row in roster:
-            deck = (views.get(row["player"]) or {}).get("deck_type") or "未识别"
-            if wanted in str(deck).lower():
-                hits.append((row["rank"], row["player"], deck))
+        try:
+            index = qq_profile_cache.load_roster_index(self.data_dir, self.clock())
+        except Exception:
+            index = None
+        if index is not None:
+            self._record_cache('top100_deck_index', 'hit')
+            for person in index:
+                deck = person['deck_type']
+                if wanted in str(deck).lower():
+                    hits.append((person['rank'], person['player'], deck))
+        else:
+            self._record_cache('top100_deck_index', 'miss')
+            from . import deck_naming
+            with closing(deck_naming.connect(self.store.path, readonly=True)) as db:
+                roster = deck_naming.roster(db)
+            views = self._top100_latest_views()
+            for row in roster:
+                deck = (views.get(row["player"]) or {}).get("deck_type") or "未识别"
+                if wanted in str(deck).lower():
+                    hits.append((row["rank"], row["player"], deck))
+        hits.sort(key=lambda item: (item[0], item[1]))
         key = (conversation + ":" + user) if conversation else user
         self._top100_deck_candidates.pop(key, None)
         if not hits:
@@ -2356,7 +2620,15 @@ class BotService:
         try:
             command = parse_command(text)
             ranked_count = command.get('op') == 'game_counts' and command.get('limit') in (100, 200)
-            if (ranked_count or command.get('op') in ('top100_deck', 'top100_pie', 'card_usage', 'card_flow', 'card_winrate',
+            fast_reply = None
+            if command.get('op') in ('card_usage', 'card_flow', 'card_winrate'):
+                try:
+                    fast_reply = await asyncio.to_thread(self._card_fast_reply, command)
+                except Exception as exc:
+                    self.write_log(f"卡片快路径失败：{type(exc).__name__}: {exc}")
+            if fast_reply is not None:
+                reply = fast_reply
+            elif (ranked_count or command.get('op') in ('top100_deck', 'top100_pie', 'card_usage', 'card_flow', 'card_winrate',
                                                 'card_profile', 'card_select', 'card_next', 'game_winrate')
                     or text.strip().isdigit() or text.strip().casefold() == 'next'):
                 async with observed_lock(self._statistics_queue_lock()):
@@ -2394,12 +2666,23 @@ class BotService:
             self.write_log(f"慢命令结果发送失败：{exc}")
 
 
+    async def _history_reply(self, user_id, text, conversation, parsed_command):
+        # Keep the normal authorization, binding and canonical name handling.
+        with phase('history_resolve'):
+            prepared = await asyncio.wait_for(observed_thread(
+                self.handle_text, user_id, text, conversation,
+                parsed_history=parsed_command, history_prepare=True), timeout=60)
+        if not isinstance(prepared, tuple):
+            return prepared
+        player, command = prepared
+        from .history_worker import query
+        return await query(self.player_history, player, monthly=bool(command.get('monthly')),
+                           month_start=command.get('month_start'))
+
     @observe('background_job')
     async def _history_job(self, user_id, text, conversation, receiver, send, parsed_command):
         try:
-            reply = await asyncio.wait_for(
-                observed_thread(self.handle_text, user_id, text, conversation, parsed_history=parsed_command),
-                timeout=60)
+            reply = await self._history_reply(user_id, text, conversation, parsed_command)
         except asyncio.TimeoutError:
             reply = "历史查询超时，请稍后再试。"
         except Exception as exc:
@@ -2412,45 +2695,69 @@ class BotService:
 
     @observe('background_job')
     async def _player_profile_job(self, user_id, text, conversation, receiver, send, forward, self_id):
-        """玩家 xxx：把历史/当月/构筑/换备/录像合并成一条聊天记录。"""
+        """玩家 xxx：把历史/当月/构筑/胜率/换备/录像合并成一条聊天记录。"""
         command = parse_command(text)
         player, error = self._player_or_self(user_id, command.get('player'), '玩家')
         if error:
             await send(receiver, error)
             return
-        sections = [{'text': f'玩家：{player}\n依次为：历史、当月历史、构筑、对局胜率、换备、录像。'}]
+        sections = []
+        recent, monthly = {}, {}
+        deck = None
         for title, command_text in (('历史', '历史'), ('当月历史', '当月历史'), ('构筑', '构筑'),
-                                    ('对局胜率', '对局胜率'), ('换备', '换备'), ('录像', '录像')):
+                                    ('胜率', '胜率'), ('换备', '换备'), ('录像', '录像')):
             try:
-                if command_text in ('构筑', '换备', '对局胜率'):
+                if command_text in ('构筑', '换备', '胜率'):
                     async with observed_lock(self._statistics_queue_lock()):
                         reply = await asyncio.wait_for(
                             observed_thread(self.handle_text, user_id,
                                               f'{command_text} {player}', conversation), timeout=90)
+                elif command_text in ('历史', '当月历史'):
+                    history_text = f'{command_text} {player}'
+                    reply = await self._history_reply(user_id, history_text, conversation,
+                                                      parse_command(history_text))
                 else:
                     reply = await asyncio.wait_for(
                         observed_thread(self.handle_text, user_id,
                                           f'{command_text} {player}', conversation), timeout=60)
             except asyncio.TimeoutError:
-                sections.append({'text': f'【{title}】读取超时。'})
+                sections.append({'text': f'【{title}】\n注：读取超时，请稍后再试。'})
                 continue
             except Exception as exc:
-                sections.append({'text': f'【{title}】读取失败：{exc}'})
+                sections.append({'text': f'【{title}】\n注：暂时取不到，请稍后再试。'})
                 self.write_log(f"玩家资料 {title} 读取失败：{type(exc).__name__}: {exc}")
                 continue
             if reply is None:
                 continue
+            if command_text == '换备' and str(reply).startswith('【换备】'):
+                sections.append({'text': str(reply)})
+                continue
+            summary = getattr(reply, 'summary', {})
+            if command_text == '历史':
+                recent = summary
+            elif command_text == '当月历史':
+                monthly = summary
+                if monthly.get('month'):
+                    title = f"{monthly['month']}月"
+            elif command_text == '构筑':
+                deck = next((line.removeprefix('卡组：') for line in str(reply).splitlines()
+                             if line.startswith('卡组：')), None)
+            elif command_text == '胜率' and not deck:
+                deck = next((line.removeprefix('最新构筑：').split('（', 1)[0]
+                             for line in str(reply).splitlines() if line.startswith('最新构筑：')), None)
             pages = getattr(reply, 'pages', None)
             if pages:
                 for index, page in enumerate(pages, 1):
                     prefix = f'【{title}】' if len(pages) == 1 else f'【{title} {index}/{len(pages)}】'
-                    sections.append({'text': prefix + '\n' + str(page)})
+                    sections.append({'text': prefix + '\n' + _profile_body(page, player)})
                 continue
             urls = list(getattr(reply, 'image_urls', None) or [])
             one = getattr(reply, 'image_url', None)
             if one and one not in urls:
                 urls.insert(0, one)
-            sections.append({'text': f'【{title}】\n{reply}', 'images': urls})
+            sections.append({'text': f'【{title}】\n{_profile_body(reply, player)}',
+                             'images': urls, 'image_first': True})
+        sections.insert(0, {'text': _profile_preview(player, recent, monthly, deck)})
         try:
             sent = await forward(receiver, sections, self_id)
         except Exception as exc:
@@ -2465,6 +2772,7 @@ class BotService:
                 if urls:
                     reply = CardReply(node.get('text') or '', urls[0])
                     reply.image_urls = urls
+                    reply.image_first = True
                     await send(receiver, reply)
                 else:
                     await send(receiver, node.get('text') or '')

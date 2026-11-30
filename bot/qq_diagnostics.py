@@ -23,10 +23,10 @@ reply_role = contextvars.ContextVar('qq_reply_role', default='foreground')
 _NUMBER_FIELDS = {
     'elapsed_ms', 'retcode', 'failures', 'retry_seconds', 'pending', 'dispatching', 'queued',
     'message_count', 'command_count', 'reply_index', 'replies_ok', 'replies_failed',
-    'first_feedback_ms', 'last_reply_ms', 'last_result_ms', 'source_age_ms',
+    'first_feedback_ms', 'last_reply_ms', 'last_result_ms', 'source_age_ms', 'code', 'page', 'attempt', 'observed_at',
 }
 _BOOL_FIELDS = {'success', 'delivery_uncertain', 'group_enabled', 'unmentioned_enabled', 'actual_send', 'background'}
-_WORD_FIELDS = {'action', 'operation', 'reason', 'state', 'kind', 'error_type', 'phase', 'outcome', 'role'}
+_WORD_FIELDS = {'action', 'operation', 'reason', 'state', 'kind', 'error_type', 'phase', 'outcome', 'role', 'cache'}
 
 
 class Diagnostics:

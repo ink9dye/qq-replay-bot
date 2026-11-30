@@ -7,6 +7,7 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 from uuid import uuid4
+from contextvars import ContextVar
 
 from .web_perf_metrics import _current, request_metrics
 
@@ -14,11 +15,14 @@ MAX_KEYS = 256
 MAX_BYTES = 64 * 1024 * 1024
 MAX_AGE = 1800
 COOLDOWN = 30
-# 进度条只用粗估：优先取同一个 key 上一轮的真实耗时，没有就按类型给默认值。
-# 下限 15 s、上限 600 s，避免异常样本把 ETA 拉得过大或过小。
-DEFAULT_ESTIMATE_MS = {'card-report': 75000, 'matrix': 45000, 'recordings': 30000,
-                       'roster': 20000, 'cards-extra': 20000}
-DEFAULT_ESTIMATE_FALLBACK_MS = 30000
+JOB_TIMEOUT_SECONDS = 300
+QUERY_DEADLINE = ContextVar('statistics_query_deadline', default=None)
+
+
+class QueryTimeout(RuntimeError):
+    code = 'query_timeout'
+    retry_after = 60
+
 
 
 class QueryRefresh:
@@ -28,6 +32,7 @@ class QueryRefresh:
         self.lock=threading.Lock();self.items=OrderedDict();self.pending={};self.errors=OrderedDict()
         self.jobs=queue.Queue(maxsize=8)
         self.durations=OrderedDict()
+        self.job_states = {}
         threading.Thread(target=self._worker,name='statistics-refresh',daemon=True).start()
 
     def _path(self,key):
@@ -44,7 +49,7 @@ class QueryRefresh:
             if not 0<=time.time()-item['saved']<=age_limit:return None
             result=item['result'];result[2]=result[2].encode('utf8')
             if result[0]!=200 or not isinstance(result[3],dict) or not isinstance(json.loads(result[2]),dict):return None
-            stamp = item.get('stamp') if key[0] == 'card-report' else None
+            stamp = item.get('stamp') if key[0] in ('card-report', 'matrix') else None
             if isinstance(stamp, list) and all(isinstance(part, list) for part in stamp):
                 stamp = tuple(tuple(part) for part in stamp)
             else:
@@ -75,22 +80,24 @@ class QueryRefresh:
             else:
                 metrics['refresh_id'] = job_id
 
-    def _estimate_ms(self, key):
-        """粗估本次计算要多久：同一 key 的上轮耗时优先，否则按接口类型给默认值。"""
-        try:
-            last = float(self.durations.get(key, 0) or 0)
-        except (TypeError, ValueError):
-            last = 0.0
-        if last > 0:
-            return int(min(600000, max(15000, last * 1000)))
-        return DEFAULT_ESTIMATE_MS.get(key[0], DEFAULT_ESTIMATE_FALLBACK_MS)
-
-    def _queue_position(self):
-        """前面还有几个已入队、未开始的任务（0 表示正在算或马上开始）。"""
-        try:
-            return max(0, int(self.jobs.qsize()))
-        except (AttributeError, TypeError, ValueError):
-            return 0
+    def _pending_reply(self, key, job_id, outcome):
+        with self.lock:
+            job = dict(self.job_states.get(key) or {})
+        now = time.monotonic()
+        queued = job.get('enqueued', now)
+        started = job.get('started')
+        elapsed = max(0, now - queued)
+        running = started is not None
+        expired = now - (started if running else queued) >= JOB_TIMEOUT_SECONDS
+        state = ('running' if running else 'queued') if job else outcome
+        code = 'query_timeout' if expired else 'query_busy'
+        text = ('本次查询等待已超时；后台任务仍在处理中，完成后结果会保存，请稍后查询。'
+                if expired else '正在计算统计结果。' if running else '统计任务正在排队。')
+        self._observe(code if expired else outcome, job_id)
+        return 503, 'application/json; charset=utf-8', json.dumps(dict(
+            error=text, code=code, retry_after=5, task_state=state,
+            elapsed_ms=round(elapsed * 1000), job_id=job_id,
+        ), ensure_ascii=False).encode(), {'Retry-After':'5'}
 
     def get(self,key,compute,version,ttl,wait=1.0,background=False):
         candidate=key[0] in ('deck-candidates','card-table','group-list')
@@ -131,6 +138,7 @@ class QueryRefresh:
                 try:
                     self.jobs.put_nowait((key, compute, version, event, time.monotonic(), job_id))
                     self.pending[key] = (event, job_id)
+                    self.job_states[key] = dict(enqueued=time.monotonic(), started=None)
                     outcome = 'pending'
                 except queue.Full:
                     event, job_id = None, None
@@ -162,10 +170,7 @@ class QueryRefresh:
                     return error[1]
                 if event.is_set():
                     outcome = 'no_result'
-        self._observe(outcome, job_id)
-        return 503,'application/json; charset=utf-8',json.dumps(dict(
-            error='正在准备统计结果，请稍候。',code='query_busy',retry_after=5,
-            estimate_ms=self._estimate_ms(key),queue_position=self._queue_position()),ensure_ascii=False).encode(),{'Retry-After':'5'}
+        return self._pending_reply(key, job_id, outcome)
 
     def _persist(self,key,item):
         try:
@@ -173,7 +178,7 @@ class QueryRefresh:
             result=list(item['result']);result[2]=result[2].decode('utf8')
             path=self._path(key);tmp=path.with_suffix('.tmp')
             document = dict(saved=item['saved'], result=result)
-            if key[0] == 'card-report':
+            if key[0] in ('card-report', 'matrix'):
                 document['stamp'] = item['stamp']
             tmp.write_text(json.dumps(document,ensure_ascii=False),encoding='utf8')
             tmp.chmod(0o600)
@@ -195,7 +200,12 @@ class QueryRefresh:
             context=request_metrics('refresh-worker');metrics=context.__enter__()
             metrics['refresh_id'] = job_id
             metrics['queue_wait_ms']=round((started-enqueued)*1000,3)
+            deadline_token = QUERY_DEADLINE.set(started + JOB_TIMEOUT_SECONDS)
+            with self.lock:
+                self.job_states[key] = dict(enqueued=enqueued, started=started)
             try:
+                if started - enqueued >= JOB_TIMEOUT_SECONDS:
+                    raise QueryTimeout('queued_timeout')
                 stamp=version();result=compute();status=result[0]
                 if status==200 and len(result[2])<=MAX_BYTES//2 and isinstance(json.loads(result[2]),dict):
                     outcome = 'result'
@@ -207,6 +217,12 @@ class QueryRefresh:
                     with self.lock:self.errors[key]=(time.time(),result,job_id,outcome)
                 else:
                     outcome = 'no_result'
+                    status = 503
+                    result = (503, 'application/json; charset=utf-8', json.dumps(dict(
+                        error='统计结果无法保存，请缩小筛选范围后重试。',
+                        code='query_result_unavailable'), ensure_ascii=False).encode(), {})
+                    with self.lock:
+                        self.errors[key] = (time.time(), result, job_id, outcome)
             except Exception as exc:
                 status=500
                 if isinstance(exc,ValueError):status=400
@@ -215,9 +231,12 @@ class QueryRefresh:
                     # 兜底计算超出资源预算：给明确状态，而不是让请求排队几分钟。
                     status=503;outcome=code
                     wait=int(getattr(exc,'retry_after',30))
-                    payload=dict(error='当前资源紧张，统计结果暂不可用；请稍后重试。',
+                    message = ('本次统计计算已超时，请缩小筛选范围后重试。'
+                               if code == 'query_timeout' else
+                               '当前资源紧张，统计结果暂不可用；请稍后重试。')
+                    payload=dict(error=message,
                                  code=code,retry_after=wait,
-                                 estimate_ms=self._estimate_ms(key),queue_position=0)
+                                 task_state='timed_out' if code == 'query_timeout' else 'resource_busy')
                     headers={'Retry-After':str(wait)}
                 else:
                     payload=dict(error=str(exc) if status==400 else '统计计算暂未完成，请稍后重试。')
@@ -229,6 +248,7 @@ class QueryRefresh:
                 metrics['refresh_outcome'] = outcome
                 with self.lock:
                     self.pending.pop(key,None)
+                    self.job_states.pop(key, None)
                     self.durations[key]=time.monotonic()-started
                     self.durations.move_to_end(key)
                     while len(self.durations)>MAX_KEYS:self.durations.popitem(last=False)
@@ -242,4 +262,5 @@ class QueryRefresh:
                         at=time.time(),kind=key[0],status=status,elapsed_ms=round((time.monotonic()-started)*1000),**metrics))+'\n')
                 except OSError:pass
                 self.jobs.task_done()
+                QUERY_DEADLINE.reset(deadline_token)
                 context.__exit__(None,None,None)

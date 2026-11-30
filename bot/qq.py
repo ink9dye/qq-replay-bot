@@ -803,6 +803,8 @@ class OneBotClient:
             try:
                 segments = [{"type": "text", "data": {"text": str(text)}}]
                 segments.extend({"type": "image", "data": {"file": url}} for url in image_urls)
+                if getattr(text, 'image_first', False):
+                    segments.append(segments.pop(0))
                 response = await send(action, {
                     destination: params[destination],
                     "message": segments,
@@ -820,7 +822,8 @@ class OneBotClient:
             if fallback is None:
                 fallback = ('\n图片发送失败，请稍后重试。' if image_urls and image_urls[0].startswith('base64://')
                             else "\n卡图：" + image_url)
-            params["message"] = str(text) + fallback
+            text_fallback = getattr(text, 'text_fallback', None)
+            params["message"] = text_fallback if text_fallback is not None else str(text) + fallback
         for attempt in range(retries):
             if self.suspended:
                 return False
@@ -866,6 +869,8 @@ class OneBotClient:
                         for url in item.get('images') or []:
                             if url:
                                 segments.append({'type': 'image', 'data': {'file': str(url)}})
+                    if text and item.get('image_first'):
+                        segments.append(segments.pop(0))
                     return segments or [{'type': 'text', 'data': {'text': ''}}]
                 return [{'type': 'text', 'data': {'text': str(item)}}]
 

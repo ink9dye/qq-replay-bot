@@ -161,12 +161,13 @@ def _compute(build, sample, catalog, stored_by_build, cards_by_build):
                 series_origin=SEMANTICS,series_membership=counts)
 
 
-def annotate(db,rows,catalog):
+def annotate(db,rows,catalog,*,persist=True):
     """只读同一数据库快照；参考文件由查询入口固定一次，避免一请求混版本。
 
     分块计算（每块 250 个构筑）并即时写回行、只保留紧凑缓存，峰值内存有界。
     """
-    _load_build_cache(db)
+    if persist:
+        _load_build_cache(db)
     revision=catalog.get('revision')
     rows_by_build={}
     for row in rows:
@@ -205,5 +206,5 @@ def annotate(db,rows,catalog):
                     _BUILD_CACHE[build_key(group[0],build)]=entry
                 dirty=True
             for row in group:row.update(value)
-    if dirty:_save_build_cache(db,revision)
+    if dirty and persist:_save_build_cache(db,revision)
     return rows

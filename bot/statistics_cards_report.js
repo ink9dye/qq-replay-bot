@@ -217,6 +217,7 @@ const HAND_TRAP_COMBO_PRESET = [
 // 组合数量上限：前后端同一口径，超出由服务端再兜一层校验。
 const MAX_COMBO_DEFS = 99;
 const presetButton = $('handtrap-preset');
+presetButton.textContent+='（加入 '+HAND_TRAP_PRESET.length+' 张）';
 if (presetButton) {
   presetButton.addEventListener('click', () => {
     for (const card of HAND_TRAP_PRESET) targets.add(card);
@@ -234,6 +235,7 @@ if (presetButton) {
   });
 }
 const excludePresetButton = $('exclude-handtrap-preset');
+excludePresetButton.textContent+='（加入 '+HAND_TRAP_PRESET.length+' 张）';
 if (excludePresetButton) {
   excludePresetButton.addEventListener('click', () => {
     for (const card of HAND_TRAP_PRESET) excludes.add(card);
@@ -258,6 +260,7 @@ const BOARD_BREAKER_PRESET = [
   { code: 102380, name: '熔岩魔神' },
 ];
 const boardPresetButton = $('board-breaker-preset');
+boardPresetButton.textContent+='（加入 '+BOARD_BREAKER_PRESET.length+' 张）';
 if (boardPresetButton) {
   boardPresetButton.addEventListener('click', () => {
     for (const card of BOARD_BREAKER_PRESET) targets.add(card);
@@ -581,6 +584,7 @@ function render(data) {
   for (const row of data.rows) {
     const tr = el('tr');
     const nameCell = rowCell('', 'name-cell');
+    tr.classList.toggle('small-sample',row.games<10);
     if (row.is_combo) {
       tr.classList.add('combo-row');
       const memberNames = (row.combo_members || []).map(card => card.name).join(' + ');
@@ -604,9 +608,12 @@ function render(data) {
         if (data.filters?.[key]) params.set(key, '1');
       }
       link.href = '/statistics/cards?' + params.toString();
-      nameCell.append(link);
+      const image=el('img');image.className='batch2-thumb';image.alt='';image.loading='lazy';
+      image.src='/statistics/card-thumb/'+encodeURIComponent(row.code);
+      image.onerror=()=>image.remove();nameCell.append(image,link);
     }
     const rateCell = rowCell(percent(row.rate), 'num rate');
+    window.FilterControls.rateBar(rateCell,row.rate);
     const interval = Array.isArray(row.interval) ? row.interval : null;
     if (baseRate !== null && interval && interval.length === 2) {
       const low = interval[0] * 100, high = interval[1] * 100;
@@ -701,6 +708,11 @@ async function fetchReport(url, signal, onRetry, body) {
 
 window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='card-report')run({push:false})});
 
+const collapseReport=window.FilterControls.summary($('reportFields'),()=>{
+ const label=id=>$(id).selectedOptions[0]?.textContent.trim() || '';
+ const team=(select,input)=>label(select)+' · '+(deckPicks[input].size?[...deckPicks[input]].join('、'):($(input).value.trim()||'全部卡组'));
+ return '我方 '+team('self_range','deck')+' ｜ 对手 '+team('opponent_range','opdeck');
+});
 async function run(options) {
   if (Object.values(deckBatches).some(batch => batch.emptySelection())) {
     deckStatus('没有保留任何匹配卡组。请重新选择，或点清空取消该筛选。');
@@ -730,6 +742,7 @@ async function run(options) {
     if (version !== state.request) return;        // 旧响应不覆盖新查询
     state.result = data;
     render(data);
+    collapseReport();
     if (push) writeHash(params);
   } catch (error) {
     if (error && error.name === 'AbortError') return;
@@ -779,7 +792,7 @@ function resetFields() {
   $('self_range').value = '200';
   $('opponent_range').value = '200';
   $('threshold').value = '1';
-  $('min').value = '0';
+  $('min').value = '10';
   $('sort').value = 'rate';
   for (const box of document.querySelectorAll('input[name="phase"]')) box.checked = true;
   for (const button of document.querySelectorAll('.tag[aria-pressed="true"]')) button.setAttribute('aria-pressed', 'false');
@@ -861,5 +874,5 @@ for (const id of ['deck', 'opdeck', 'metric', 'self_range', 'opponent_range', 't
 }
 
 // 卡组建议由输入框按需加载，避免打开页面时先算整份分组。
-restore();
+if(location.hash)restore();else run({push:false});
 })();

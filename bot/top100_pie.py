@@ -14,6 +14,7 @@ import os
 import threading
 import math
 import sqlite3
+from datetime import datetime
 from contextlib import closing
 from pathlib import Path
 
@@ -263,7 +264,51 @@ def _pct_text(value):
     return text.rstrip('0').rstrip('.') if '.' in text else text
 
 
-def _render_single_payload(payload):
+QQ_PIE_SIZE = (1800, 1350)
+
+
+def _draw_qq_labels(draw, center, radius, items, canvas_width):
+    columns = {False: [], True: []}
+    for item in items:
+        angle = math.radians((item['a0'] + item['a1']) / 2)
+        columns[math.cos(angle) >= 0].append((angle, item))
+
+    for right, rows in columns.items():
+        rows.sort(key=lambda row: math.sin(row[0]))
+        sign = 1 if right else -1
+        dot_x = center[0] + sign * (radius + 24)
+        x = dot_x + sign * 20
+        usable = int(canvas_width - x if right else x) - 27
+        spacing = min(153, 930 / max(1, len(rows)))
+        name_size = min(72, int(spacing * .47))
+        font = _font(name_size, bold=True)
+        percent_font = _font(min(73, int(spacing * .49)), bold=True)
+        previous_y = 151 - spacing
+        for index, (angle, item) in enumerate(rows):
+            ideal_y = center[1] + math.sin(angle) * radius
+            y = max(previous_y + spacing, min(ideal_y, 1230 - (len(rows) - index - 1) * spacing))
+            previous_y = y
+            edge = (center[0] + math.cos(angle) * radius, ideal_y)
+            elbow = (center[0] + math.cos(angle) * (radius + 20),
+                     center[1] + math.sin(angle) * (radius + 20))
+            # Route leaders radially out of the pie before sending them to the label columns.
+            draw.line((edge, elbow, (dot_x, elbow[1]), (dot_x, y)),
+                      fill='#a9bab0', width=3)
+            draw.ellipse((dot_x - 7, y - 7, dot_x + 7, y + 7), fill=_rgb(item['color']))
+            name = item['name']
+            title_font = font
+            size = name_size
+            while size > 20 and draw.textlength(name, font=title_font) > usable:
+                size -= 2
+                title_font = _font(size, bold=True)
+            anchor = 'lm' if right else 'rm'
+            name_y, percent_y = y - spacing * .18, y + spacing * .30
+            draw.text((x, name_y), name, font=title_font, fill='#122b21', anchor=anchor)
+            draw.text((x, percent_y), f"{_pct_text(item['percent'])}%", font=percent_font,
+                      fill='#122b21', anchor=anchor)
+
+
+def _render_single_payload(payload, *, qq=False):
     """与网页 renderSinglePie 逐项对齐：单环卡图 + 交集阶梯边界 + 图例（顺序/人头/分栏一致）。"""
     import base64
     import subprocess
@@ -466,7 +511,7 @@ def _render_single_payload(payload):
            f'{"".join(shapes)}'
            f'<circle cx="{cx}" cy="{cy}" r="{r0:.1f}" fill="white"/></svg>')
 
-    scale = 1.12
+    scale = 1.62 if qq else 1.12
     try:
         result = subprocess.run(["rsvg-convert", "-w", str(int(W * scale)), "-h", str(int(H * scale))],
                                 input=svg.encode("utf-8"), capture_output=True, timeout=30)
@@ -474,7 +519,28 @@ def _render_single_payload(payload):
             raise RuntimeError(result.stderr.decode("utf-8", "ignore")[:200])
         ring = Image.open(io.BytesIO(result.stdout)).convert("RGB")
     except Exception:
+        if qq:
+            raise
         ring = Image.new("RGB", (int(W * scale), int(H * scale)), "white")
+
+    if qq:
+        from .reply_format import BEIJING
+
+        width, height = QQ_PIE_SIZE
+        image = Image.new('RGB', (width, height), 'white')
+        origin = ((width - ring.width) // 2, 38)
+        image.paste(ring, origin)
+        center = (origin[0] + cx * scale, origin[1] + cy * scale)
+        draw = ImageDraw.Draw(image)
+        timestamp = datetime.fromtimestamp(payload['generated_at'], BEIJING)
+        heading = (f"前100卡组分布 · 有档案 {payload['covered']}/{payload['current']} 人"
+                   f" · {timestamp:%m-%d %H:%M}")
+        draw.text((45, 37), heading, font=_font(54, bold=True), fill='#10271e')
+        _center_text(draw, center[0], center[1], f'{total} 人', _font(63, bold=True), '#173529')
+        _draw_qq_labels(draw, center, r1 * scale, items, width)
+        output = io.BytesIO()
+        image.save(output, format='PNG')
+        return output.getvalue(), payload
 
     width, height = 1600, 2000
     image = Image.new("RGB", (width, height), "white")

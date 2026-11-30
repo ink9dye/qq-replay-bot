@@ -187,63 +187,48 @@ def collect(database, replay_root, now, player):
     return dict(payload)
 
 
-def _rate_line(label, bucket):
-    if bucket["games"]:
-        mark = "（样本少）" if bucket["low_sample"] else ""
-        return ("%s胜率 %.1f%%（%d胜/%d负/%d平，共%d局）%s" % (
-            label, bucket["rate"], bucket["wins"], bucket["losses"],
-            bucket["draws"], bucket["games"], mark))
-    return "%s胜率：暂无有效样本" % label
+def message(payload, *, now=None):
+    """Render the overall, seat and popular-deck results for QQ."""
+    from .reply_format import fits_phone, note, relative_time, result, section, title
 
-
-def message(payload):
-    """纯文字回复：总体 + 主卡/Side×先/后攻小局胜率 + 对饼图Top5卡组的大局胜率。"""
     player = payload.get("player")
     if not payload.get("found"):
-        return "没有找到 %s 的有效小局基准（最近28天没有可用的最新首局构筑）。" % player
-    lines = ["对局胜率：%s" % player]
-    basis = payload.get('basis_build') or {}
+        return f"最近28天没有找到 {player} 的有效构筑。请核对玩家名后再试。"
+    lines = [title(player, "对局胜率")]
+    basis = payload.get("basis_build") or {}
     if basis:
-        lines.append("基准：最新构筑 %s；与当前构筑录像范围一致。" % (
-            basis.get('deck_type') or '未识别'))
-    total = payload.get("total") or {}
-    if total.get("games"):
-        mark = "（样本少）" if total.get("low_sample") else ""
-        lines.append("总体小局胜率 %.1f%%（%d胜/%d负/%d平，共%d局）%s" % (
-            total["rate"], total["wins"], total["losses"], total["draws"],
-            total["games"], mark))
-    else:
-        lines.append("总体小局胜率：暂无胜负明确的样本")
+        deck = basis.get("deck_type") or "卡组待识别"
+        recorded = basis.get("recorded_at")
+        age = f"（{relative_time(recorded, now if now is not None else time.time())}）" if recorded else ""
+        lines.append(f"最新构筑：{deck}{age}")
+    lines.append(f"总体 {result(payload.get('total') or {})}")
     sections = payload.get("sections") or {}
-    for key, label in _SECTION_LABELS:
-        lines.append(_rate_line(label, sections.get(key) or {}))
-    if payload.get("outcome_unknown"):
-        lines.append("胜负未知 %d局：不计入任何胜率。" % payload["outcome_unknown"])
-    if payload.get("seat_unknown"):
-        lines.append("先后攻未知 %d局：仅计入总体。" % payload["seat_unknown"])
+    paired, separate = [], []
+    for key, label in (("main", "主卡"), ("side", "Side")):
+        first = result(sections.get(f"{key}_first") or {}, compact=True)
+        second = result(sections.get(f"{key}_second") or {}, compact=True)
+        paired.append(f"{label} · 先攻 {first} · 后攻 {second}")
+        separate.extend((f"{label}先攻 {first}", f"{label}后攻 {second}"))
+    lines.extend(paired if all(map(fits_phone, paired)) else separate)
     rows = payload.get("popular_rows") or []
-    lines.append("对前百饼图占比最高的%d个具体卡组（大局）：" % len(rows))
-    for index, row in enumerate(rows, 1):
-        prefix = "%d. %s（饼图占比%.1f%%，%d人）" % (
-            index, row["deck_type"], row["share"], row["players"])
-        if row["games"]:
-            mark = "（样本少）" if row.get("low_sample") else ""
-            lines.append("%s 大局胜率 %.1f%%（%d胜/%d负，%d场）%s" % (
-                prefix, row["rate"], row["wins"], row["losses"], row["games"], mark))
-        else:
-            lines.append("%s：暂无有效大局样本" % prefix)
-    if not rows:
-        lines.append("暂无已识别的具体卡组。")
-    undetermined = int(payload.get("undetermined") or 0)
-    ambiguous = int(payload.get("ambiguous") or 0)
-    if undetermined or ambiguous:
-        lines.append("另有 %d场无法判定、%d场对手或卡组不唯一，未计入大局。" % (
-            undetermined, ambiguous))
-    if payload.get("no_session"):
-        lines.append("另有 %d局缺少场次关联，只计入小局分项。" % payload["no_session"])
-    lines.append("口径：仅统计当前保留（28天）内最新构筑对应录像范围的小局（含同场换备局）；主卡局=该场第1局，"
-                 "Side局=第2/3局；先后攻按该小局自己座位；平局进分母；"
-                 "大局=同一场BO3按已收录小局汇总，胜局多即胜；对手卡组按该场第1局命名；"
-                 "小局不足%d局、大局不足%d场标“样本少”。" % (MIN_GAMES, MIN_MATCHES))
-    lines.append("饼图榜按前百人数取前%d，不合并大类或“其他”；样本不足仍保留，无样本不算0%%。" % POPULAR_LIMIT)
+    if any(row["games"] for row in rows):
+        lines.append(section("对前百热门卡组（大局）"))
+        for index, row in enumerate(rows, 1):
+            record = result(row) if row["games"] else "暂无"
+            lines.append(f"{index} {row['deck_type']} {row['players']}人 {record}")
+    else:
+        lines.append(section("对前百热门卡组") + "暂无大局样本")
+
+    notes = []
+    for key, text in (
+        ("outcome_unknown", "{}局胜负未知未计入"),
+        ("seat_unknown", "{}局先后攻未知仅计入总体"),
+        ("undetermined", "{}场胜负无法判定"),
+        ("ambiguous", "{}场对手或卡组无法确定"),
+        ("no_session", "{}局缺场次关联"),
+    ):
+        if payload.get(key):
+            notes.append(text.format(payload[key]))
+    if notes:
+        lines.append(note(" · ".join(notes)))
     return "\n".join(lines)

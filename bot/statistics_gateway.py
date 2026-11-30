@@ -31,7 +31,9 @@ class StatisticsGateway:
         return 503, 'text/plain; charset=utf-8', '网页服务正在更新，请稍后刷新；观战分发与上传仍独立运行。'.encode(), {'Retry-After': '3'}
 
     def _request(self, path, headers, body=None):
-        request = Request(self.base+quote(path, safe='/?&=%:'), data=body, headers=headers,
+        # path 里的查询串已经由浏览器/客户端编码；'+' 是表单编码的空格，
+        # 不能再转成 %2B，否则带空格的玩家名到 ygo-web 会变成带加号的名字。
+        request = Request(self.base+quote(path, safe='/?&=%:+'), data=body, headers=headers,
                           method='POST' if body is not None else 'GET')
         try:
             try:

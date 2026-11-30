@@ -4,7 +4,8 @@ import sqlite3
 import threading
 import time
 import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager
+from .web_perf_metrics import measure
 from pathlib import Path
 
 # Upper bound on replay rows inspected for the ingest summary. The replays table
@@ -43,7 +44,7 @@ class DeviceDashboard:
         return data
 
     def _recordings(self, before=0):
-        with closing(sqlite3.connect(self.database.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+        with measure('devices_sqlite_ms'), closing(sqlite3.connect(self.database.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
             db.row_factory=sqlite3.Row
             # Primary-key tail only: never scan/sort the complete statistics database.
             rows=db.execute('SELECT id,digest,focus_player,players_json,recorded_at,saved_at '
@@ -62,12 +63,13 @@ class DeviceDashboard:
                 focus=[row['focus_player']],recorded_at=row['recorded_at'],saved_at=row['saved_at'])
         result=list(games.values())
         from .watch_devices import game_details
-        result=game_details(self.database,result,limit=60)
+        with measure('devices_sqlite_ms'):
+            result=game_details(self.database,result,limit=60)
         # Persistent upload ledger is authoritative for device source. Old rows may have none.
         ledger=self.database.parent/'watch-upload-sessions.sqlite3'
         if ledger.is_file() and result:
             try:
-                with closing(sqlite3.connect(ledger.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+                with measure('devices_sqlite_ms'), closing(sqlite3.connect(ledger.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
                     marks=','.join('?' for _ in result)
                     workers={}
                     # Receipt worker names are bounded to nine; the ownership ledger retains older sources.
@@ -104,7 +106,7 @@ class DeviceDashboard:
 
         Read-only and bounded by primary-key tail: no sorting of the full table.
         """
-        with closing(sqlite3.connect(self.database.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+        with measure('devices_sqlite_ms'), closing(sqlite3.connect(self.database.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
             rows=db.execute('SELECT saved_at FROM replays WHERE saved_at IS NOT NULL '
                             'ORDER BY id DESC LIMIT '+str(MAX_INGEST_ROWS)).fetchall()
         stamps=[float(row[0]) for row in rows if row[0] is not None]
@@ -125,7 +127,7 @@ class DeviceDashboard:
 
     def _recent(self, limit):
         """最新入库的小局（只读、主键尾部有界），给 QQ 状态命令用。"""
-        with closing(sqlite3.connect(self.database.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+        with measure('devices_sqlite_ms'), closing(sqlite3.connect(self.database.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
             rows=db.execute('SELECT id,digest,focus_player,players_json,recorded_at,saved_at '
                             'FROM replays ORDER BY id DESC LIMIT '+str(MAX_RECENT_ROWS)).fetchall()
         games=[];seen=set()
@@ -176,13 +178,23 @@ class DeviceDashboard:
             count+=1
         return count
 
+    @contextmanager
+    def _snapshot_lock(self):
+        with measure('devices_snapshot_wait_ms'):
+            self._lock.acquire()
+        try:
+            yield
+        finally:
+            self._lock.release()
+
     def snapshot(self):
-        with self._lock:
+        with self._snapshot_lock():
             now=self.clock()
             if self._cached is not None and 0<=now-self._cached_at<5: return self._cached
             remote_ok=True
             try:
-                incoming=self.fetch()
+                with measure('devices_upstream_ms'):
+                    incoming=self.fetch()
                 if incoming.get('ok') is not True: raise ValueError('invalid_snapshot')
                 self._remote=incoming
                 self._status_at=now

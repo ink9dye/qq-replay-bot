@@ -240,7 +240,8 @@ def _latest_side_pair(groups):
 def build_plan(detail: dict, top: int = MAX_TOP_DECKS,
                recent: int = RECENT_MATCHES,
                min_side_games: int = MIN_SIDE_GAMES,
-               rank_scope: dict | None = None, *, latest_side_only: bool = False) -> dict:
+               rank_scope: dict | None = None, *, latest_side_only: bool = False,
+               fixed_labels=None) -> dict:
     """从 build_detail.query 的结果生成换备计划（纯函数，便于测试）。"""
     top = max(1, min(int(top), 12))
     recent = max(1, min(int(recent), 10))
@@ -257,11 +258,14 @@ def build_plan(detail: dict, top: int = MAX_TOP_DECKS,
     labels = [label for label in sorted(counts, key=lambda label: (
         -counts[label], -latest[label], label)) if label != UNKNOWN_DECK][:top]
 
+    if fixed_labels is not None:
+        labels = list(fixed_labels)
+
     opponents = []
     for label in labels:
         if latest_side_only:
-            pair, seat_unknown = _latest_side_pair(by_label[label])
-            opponents.append(dict(deck=label, matches=counts[label],
+            pair, seat_unknown = _latest_side_pair(by_label.get(label, ()))
+            opponents.append(dict(deck=label, matches=counts.get(label, 0),
                                   side_games=pair['first']['side_games'] + pair['second']['side_games'],
                                   seat_unknown_games=seat_unknown, **pair))
             continue
@@ -333,13 +337,16 @@ def build_plan(detail: dict, top: int = MAX_TOP_DECKS,
 
 def query(db, replay_root, now, player, digest=None, top: int = MAX_TOP_DECKS,
           recent: int = RECENT_MATCHES, min_side_games: int = MIN_SIDE_GAMES,
-          opponent_range: int | None = OPPONENT_RANK_LIMIT, *, latest_side_only: bool = False):
+          opponent_range: int | None = OPPONENT_RANK_LIMIT, *, latest_side_only: bool = False,
+          fixed_labels=None):
     """默认返回对手前 200 的最近五场汇总，也可按座位各取最新一局。
 
     opponent_range=None 可关闭过滤（每个卡组最近 5 场，不再看对手名次）。
     """
     from .statistics_build_detail import query as build_query
-    detail = build_query(db, replay_root, now, player, digest=digest, scope='build')
+    from .web_perf_metrics import measure
+    with measure('side_build_matches_ms'):
+        detail = build_query(db, replay_root, now, player, digest=digest, scope='build', side_plan_only=True)
     if detail is None:
         return None
     rank_scope = None
@@ -347,8 +354,9 @@ def query(db, replay_root, now, player, digest=None, top: int = MAX_TOP_DECKS,
         groups, rank_scope = _scope_groups(detail.get('match_groups') or [],
                                            _rank_map(db, now), int(opponent_range))
         detail = dict(detail, match_groups=groups)
-    return build_plan(detail, top=top, recent=recent, min_side_games=min_side_games,
-                      rank_scope=rank_scope, latest_side_only=latest_side_only)
+    with measure('side_aggregate_ms'):
+        return build_plan(detail, top=top, recent=recent, min_side_games=min_side_games,
+                          rank_scope=rank_scope, latest_side_only=latest_side_only, fixed_labels=fixed_labels)
 
 
 def _card_text(cards: list[dict], name_for: Callable[[int], str],

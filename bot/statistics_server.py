@@ -2,6 +2,7 @@
 import argparse,json,os,sys,threading,time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler
+from contextlib import nullcontext
 from .share import ReplayHTTPServer
 from .statistics_portal import StatisticsPortal,owner_secret
 from .web_perf_metrics import request_metrics,measure
@@ -9,6 +10,9 @@ from .web_perf_metrics import request_metrics,measure
 
 
 _access_lock=threading.Lock()
+_DEVICE_TIMINGS=('devices_upstream_ms','devices_snapshot_wait_ms','devices_sqlite_ms',
+    'devices_serialization_ms','devices_response_ms')
+_DEVICE_SLOW_MS=2000
 
 
 class StatisticsHTTPServer(ReplayHTTPServer):
@@ -89,6 +93,12 @@ def make_handler(portal, share_app=None):
                     if self.path.split('?',1)[0].startswith('/statistics/api/'):
                         metrics['elapsed_ms']=round((time.perf_counter()-started)*1000,3)
                         metrics['response_complete']=self._perf_complete
+                        if self.path.split('?',1)[0]=='/statistics/api/devices' and metrics['elapsed_ms']>_DEVICE_SLOW_MS:
+                            for key in _DEVICE_TIMINGS:
+                                metrics.setdefault(key,0)
+                        else:
+                            for key in _DEVICE_TIMINGS:
+                                metrics.pop(key,None)
                         _log_access(self,portal,self._perf_status,self._perf_kind,metrics)
         def _do_GET(self):
             if share_app is not None and self.path.split('?',1)[0].startswith('/s/'):
@@ -111,10 +121,13 @@ def make_handler(portal, share_app=None):
             if metrics is not None:
                 state=headers.get('X-Statistics-State')
                 metrics['response_state']=state if state in ('precomputed','cached','stale','refreshing') else 'unknown'
-            body,headers=self._compress(kind,body,headers)
-            self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)))
-            for key,value in headers.items():self.send_header(key,value)
-            self.end_headers();self.wfile.write(body)
+            device_request=self.path.split('?',1)[0]=='/statistics/api/devices'
+            response_timer=measure('devices_response_ms') if device_request else nullcontext()
+            with response_timer:
+                body,headers=self._compress(kind,body,headers)
+                self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)))
+                for key,value in headers.items():self.send_header(key,value)
+                self.end_headers();self.wfile.write(body)
             self._perf_complete=True
             if not self.path.split('?',1)[0].startswith('/statistics/api/'):
                 _log_access(self,portal,status,kind)

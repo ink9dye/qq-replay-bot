@@ -1,7 +1,7 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="web-ui">
 <head>
-<meta charset="utf-8"><script src="/statistics/assets/statistics_refresh.js?v=20261122progress5"></script>
+<meta charset="utf-8"><script src="/statistics/assets/statistics_refresh.js?v=20261124ui1"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>额外卡统计 · 前100观察</title>
 <style>
@@ -12,7 +12,7 @@ header h1{margin:0 0 8px;font-size:24px}header p{margin:0;color:#5d7163;line-hei
 .filters label{display:flex;flex-direction:column;gap:5px;font-size:14px;color:#43574a}
 select,input[type=checkbox]{font-size:14px;padding:7px 8px;border:1px solid #cfdccc;border-radius:8px;background:#fff}
 .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
-button{border:0;border-radius:9px;padding:9px 16px;background:#275f45;color:#fff;font-size:14px;cursor:pointer}
+button{border:0;border-radius:9px;padding:9px 16px;background:var(--p10-accent-strong);color:#fff;font-size:14px;cursor:pointer}
 button.secondary{background:#edf2e8;color:#34563e}
 .seat{border:1px solid #dce6d8;border-radius:10px;padding:8px 11px;display:flex;flex-wrap:wrap;gap:8px 15px;margin:0}
 .seat legend{padding:0 5px;font-size:13px;color:#65776b}.seat label{flex-direction:row;align-items:center;gap:5px;font-size:13px;white-space:nowrap}
@@ -21,47 +21,52 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:9px 8px;b
 th:first-child,td:first-child{text-align:left;white-space:normal}th{color:#5d7163;font-weight:600;background:#f8faf6;position:sticky;top:0}
 td .sub{display:block;color:#7b8d80;font-size:12px;margin-top:2px}.wrap{overflow:auto;max-height:70vh}
 .note{color:#65776b;line-height:1.7;font-size:13px}@media(max-width:640px){main{padding:14px}.panel{padding:12px}th,td{padding:7px 5px;font-size:12.5px}.seat{grid-column:1/-1}}
-</style>
-<link rel="stylesheet" href="/statistics/assets/statistics_nav.css">
-<link rel="stylesheet" href="/statistics/assets/statistics_theme.css?v=20261119deck">
+.extra-results{overflow-x:auto}.extra-results table{min-width:640px}.extra-results :is(td,th):first-child{min-width:160px;overflow-wrap:normal;word-break:keep-all}</style>
+<link rel="stylesheet" href="/statistics/assets/statistics_nav.css?v=20261124ui1">
+<link rel="stylesheet" href="/statistics/assets/statistics_theme.css?v=20261124ui1">
 <script src="/statistics/assets/statistics_busy.js?v=20261102b"></script></head>
 <body>
 <nav class="main-nav" aria-label="主要功能"><a href="/statistics">玩家排名</a><a href="/statistics/cards-report">卡片统计</a><a href="/statistics/cards-extra" aria-current="page">额外卡</a><a href="/statistics/matrix">卡组胜率</a><a href="/statistics/recordings">录像筛选</a><a href="/statistics/deck-naming">卡组命名</a></nav>
-<header><h1>额外卡统计</h1><p>只看额外卡组的携带与出场。携带率按当前选中玩家小局视角计算；出场率、出场胜率只在“额外带了这张卡”的视角里计算。</p></header>
-<main>
+
+<main><header class="page-heading"><h1>额外卡</h1><p>查看额外卡组卡片的携带率、出场率和出场胜率。</p></header>
 <section class="panel">
-<div class="filters">
+<div class="filters extra-grid">
 <label>我方范围<select id="selfRange"><option value="100">前100</option><option value="200">前200</option><option value="all">全部</option></select></label>
 <label>对手范围<select id="opponentRange"><option value="all">全部</option><option value="100">前100</option><option value="200">前200</option></select></label>
 <label>实际先后攻<select id="first"><option value="all">总体</option><option value="first">先攻</option><option value="second">后攻</option></select></label>
 <label>排序<select id="sort"><option value="carry" selected>携带率</option><option value="players">携带人数</option><option value="appearance">出场率</option><option value="win">出场胜率</option><option value="code">卡号</option></select></label>
 <label>我方卡组<input id="deck" list="deck-list" maxlength="128" autocomplete="off" placeholder="全部卡组"><datalist id="deck-list"></datalist></label>
 <label>对手卡组<input id="opdeck" list="opdeck-list" maxlength="128" autocomplete="off" placeholder="全部卡组"><datalist id="opdeck-list"></datalist></label>
-<fieldset class="seat"><legend>局面（可多选）</legend>
-<label><input type="checkbox" name="phase" value="main_first" checked> 主卡局·先攻</label>
+<fieldset class="seat phase-segments"><legend>局面（可多选）</legend>
+<div class="phase-segments"><label><input type="checkbox" name="phase" value="main_first" checked> 主卡局·先攻</label>
 <label><input type="checkbox" name="phase" value="main_second" checked> 主卡局·后攻</label>
 <label><input type="checkbox" name="phase" value="side_first" checked> Side局·先攻</label>
 <label><input type="checkbox" name="phase" value="side_second" checked> Side局·后攻</label>
-<span class="phase-actions"><button type="button" id="phaseAll">全选</button><button type="button" id="phaseNone">全不选</button></span>
+</div><span class="phase-actions"><button type="button" id="phaseAll" data-ui-button="ui-text">全选</button><button type="button" id="phaseNone" data-ui-button="ui-text">全不选</button></span>
 </fieldset>
 </div>
-<div class="actions"><button id="run">查询</button><span id="status" class="note" role="status">设置条件后点查询。</span></div>
+<div class="actions"><button id="run" data-ui-button="ui-primary">查询</button><span id="status" class="note" role="status">设置条件后点查询。</span></div>
 </section>
 <section class="panel">
 <h2>额外卡</h2>
-<p class="note">携带率 = 带该额外卡的玩家小局视角 / 本次选中视角；出场率 = 实际出场的小局 / 带该卡的小局；出场胜率只看出场小局；出场战绩 = 胜-负，平局不展示。</p>
-<div class="wrap"><table><thead><tr><th>卡名</th><th>卡号</th><th>携带人数</th><th>携带率</th><th>出场率</th><th>出场胜率</th><th>出场战绩</th></tr></thead><tbody id="rows"></tbody></table></div>
+
+<div class="wrap extra-results"><table><thead><tr><th>卡名</th><th>卡号</th><th>携带人数</th><th>携带率</th><th>出场率</th><th>出场胜率</th><th>出场战绩</th></tr></thead><tbody id="rows"></tbody></table></div>
 <p id="empty" class="note" hidden>当前条件下没有额外卡数据。</p>
 </section>
-</main>
-<script src="/statistics/assets/statistics_autocomplete.js?v=20261119deck"></script><script src="/statistics/assets/statistics_samples.js"></script>
-<script>
+<details class="method-note"><summary>统计口径</summary><p>只看额外卡组的携带与出场。携带率按当前选中玩家小局视角计算；出场率、出场胜率只在“额外带了这张卡”的视角里计算。</p><p>携带率 = 带该额外卡的玩家小局视角 / 本次选中视角；出场率 = 实际出场的小局 / 带该卡的小局；出场胜率只看出场小局；出场战绩 = 胜-负，平局不展示。</p></details><footer class="data-footer" id="data-footer" hidden></footer></main>
+<script src="/statistics/assets/statistics_autocomplete.js?v=20261124ui1"></script><script src="/statistics/assets/statistics_samples.js"></script>
+<script src="/statistics/assets/statistics_filter_controls.js?v=20261125ui2"></script><script>
 const SS=window.StatisticsSamples,$=id=>document.getElementById(id),el=SS.el;
 const decks = {deck: StatisticsAutocomplete.deckFilter('deck', run),
   opponent: StatisticsAutocomplete.deckFilter('opdeck', run)};
 let request = 0;
 const phases=[...document.querySelectorAll('input[name="phase"]')];
 function pct(value){return value===null||value===undefined?'—':Number(value).toFixed(1)+'%'}
+function rateCell(value){
+ const cell=el('td',pct(value),'numeric');
+ if(value!=null)FilterControls.rateBar(cell,value);
+ return cell;
+}
 function syncPhases(){/* no hidden select; API reads checked directly */}
 $('phaseAll').onclick=()=>{for(const box of phases)box.checked=true};
 $('phaseNone').onclick=()=>{for(const box of phases)box.checked=false};
@@ -79,13 +84,15 @@ async function run(){
     const body=$('rows');body.replaceChildren();
     for(const row of r.rows){
       const tr=el('tr');
-      tr.append(el('td',row.name));
-      tr.append(el('td',String(row.code)));
-      tr.append(el('td',String(row.carry_players)));
-      tr.append(el('td',pct(row.carry_rate)));
-      tr.append(el('td',pct(row.appearance_rate)));
-      tr.append(el('td',pct(row.win_rate)));
-      const record=el('td',`${row.wins}-${row.losses}`);
+      const card=el('td');
+      const image=el('img');image.alt='';image.loading='lazy';image.className='batch2-thumb';image.src='/statistics/card-thumb/'+encodeURIComponent(row.code);image.onerror=()=>image.remove();
+      card.append(image,document.createTextNode(row.name));tr.append(card);
+      tr.append(el('td',String(row.code),'numeric'));
+      tr.append(el('td',String(row.carry_players),'numeric'));
+      tr.append(rateCell(row.carry_rate));
+      tr.append(rateCell(row.appearance_rate));
+      tr.append(rateCell(row.win_rate));
+      const record=el('td',`${row.wins}胜 ${row.losses}负`,'numeric');
       record.title=`胜-负 · 出场 ${row.appear_games} 局 · 携带 ${row.carry_games} 局`;
       tr.append(record);body.append(tr);
     }
@@ -108,6 +115,6 @@ window.addEventListener('statistics-result-ready',e=>{if(e.detail.kind==='cards-
 $('run').onclick=run;
 run();
 </script>
-<script src="/statistics/assets/statistics_nav.js?v=20261104nav"></script>
+<script src="/statistics/assets/statistics_nav.js?v=20261124ui1"></script>
 </body>
 </html>

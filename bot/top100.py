@@ -123,7 +123,7 @@ def snapshot(db,now):
     return state
 
 
-def eligible_views(db,replay_root,now,internal_only=False,scope='default',series_catalog=None,player=None,check_files=True,annotate_series=True,with_diagnostics=True,*,reuse_context=False):
+def eligible_views(db,replay_root,now,internal_only=False,scope='default',series_catalog=None,player=None,check_files=True,annotate_series=True,with_diagnostics=True,*,reuse_context=False,scoped_quality=False,players=None):
     """不聚合的动态有效视角：掉榜立即无效，重回恢复未到期事实。"""
     from .share import safe_replay_file
     from .card_series import reference,annotate,SEMANTICS
@@ -156,7 +156,7 @@ def eligible_views(db,replay_root,now,internal_only=False,scope='default',series
                 unexpired_outside_roster_views=counts[3])
         else:
             diagnostics = {}
-        if not state['available'] and player is None and not wide_population:return dict(roster=state,classification_revision=revision,views=[],diagnostics=diagnostics,series_reference=series_reference)
+        if not state['available'] and player is None and players is None and not wide_population:return dict(roster=state,classification_revision=revision,views=[],diagnostics=diagnostics,series_reference=series_reference)
         sql=('SELECT v.*,g.recorded_at,g.received_at,g.expires_at,m.rank,b.deck_type,b.classification_status,b.classification_source,b.series_status,b.main_complete,b.extra_complete,b.side_complete FROM stat_views v '
              'JOIN stat_games g ON g.digest=v.digest JOIN stat_current_top100 m ON m.player=v.player '
              'JOIN stat_builds b ON b.fingerprint=v.build '
@@ -170,10 +170,15 @@ def eligible_views(db,replay_root,now,internal_only=False,scope='default',series
             sql=sql.replace('JOIN stat_current_top100 m ON m.player=v.player','LEFT JOIN stat_current_top100 m ON m.player=v.player')
             sql+='AND v.player=? '
             params+=(player,)
+        elif players is not None:
+            sql=sql.replace('JOIN stat_current_top100 m ON m.player=v.player','LEFT JOIN stat_current_top100 m ON m.player=v.player')
+            sql+='AND v.player IN ('+','.join('?' for _ in players)+') '
+            params+=tuple(players)
         if wide_population:sql=sql.replace('JOIN stat_current_top100 m ON m.player=v.player','LEFT JOIN stat_current_top100 m ON m.player=v.player')
         rows=[dict(r) for r in db.execute(sql+'ORDER BY g.recorded_at,v.digest,v.player_index',params)]
     if statistics_quality.enabled():
-        excluded=statistics_quality.excluded_digests(db)
+        excluded=(statistics_quality.excluded_for_views(db, rows)
+                  if scoped_quality else statistics_quality.excluded_digests(db))
         before_quality=len(rows)
         if excluded:rows=[row for row in rows if row['digest'] not in excluded]
         diagnostics['quality_filter']=dict(enabled=True,excluded_digests=len(excluded),

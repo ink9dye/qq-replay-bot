@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen, build_opener, ProxyHandler
 from html import unescape
-from datetime import date
+from datetime import date, datetime
 
 
 def release_lines(page):
@@ -233,8 +233,82 @@ class CardReply(str):
         return result
 
 
+class CardCandidates(str):
+    def __new__(cls, text, cards, *, offset=0):
+        result = super().__new__(cls, text)
+        result.candidates = cards
+        result.offset = offset
+        return result
+
+
+def compact_lookup_reply(reply, select_limit_table):
+    """QQ 查卡格式，复用已经选择的卡及发行日期。"""
+    from .reply_format import note
+
+    if isinstance(reply, CardCandidates):
+        names = [f'{index}. {card_name(card)}'
+                 for index, card in enumerate(reply.candidates[:5], reply.offset + 1)]
+        return '\n'.join([*names, note('回复编号选卡，或输入完整卡名')])
+    selected = getattr(reply, 'selected_card', None)
+    if not selected:
+        return reply
+
+    dates = {}
+    for line in getattr(reply, 'release_lines', ()):
+        match = re.fullmatch(r'(OCG|TCG) .+ \((\d{4}-\d{2}-\d{2})\)', line)
+        if match:
+            region, published = match.groups()
+            dates[region] = min(published, dates.get(region, published))
+    published = dates.get('OCG') or dates.get('TCG') or '暂无'
+    release = f'发布时间：{published}'
+    fallback = '\n'.join([
+        card_name(selected),
+        f'类型：{reply.card_type or "暂无"}',
+        f'效果：{reply.card_effect or "暂无"}',
+        release,
+        note('暂无卡图'),
+    ])
+    if not reply.image_url:
+        return fallback
+
+    if reply.card_cid:
+        try:
+            table, _ = select_limit_table()
+            for field, status in (('forbidden', '禁止'), ('limited', '限制1'), ('semi_limited', '准限制2')):
+                if table and str(reply.card_cid) in table[field]:
+                    release += ' · ' + status
+                    break
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    if getattr(reply, 'image_language', None) in ('jp', 'unknown'):
+        name = getattr(reply, 'chinese_card_name', '')
+        effect = re.sub(r'[ \t]*\n+[ \t]*(?=[，。！？；：、…）】」』》〉])', '', reply.card_effect)
+        effect = re.sub(r'(?<=\S)([，。！？；：、…）】」』》〉])', lambda match: '\u2060' + match[1], effect)
+        translation = [part for part in (f'【{name}】' if name else '', effect) if part]
+        if translation:
+            release = '\n'.join([release, *translation])
+        elif reply.image_language == 'jp':
+            release = note('暂无中文卡图与译文')
+    result = CardReply(release, reply.image_url)
+    result.image_first = True
+    result.text_fallback = fallback
+    return result
+
+
 def normalize(value):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(value))).casefold()
+
+
+def _substring_distance(needle, text):
+    """Edit distance to a substring; used only after another token anchors a card."""
+    previous = [0] * (len(text) + 1)
+    for index, char in enumerate(needle, 1):
+        current = [index]
+        for column, other in enumerate(text, 1):
+            current.append(min(current[-1] + 1, previous[column] + 1,
+                               previous[column - 1] + (char != other)))
+        previous = current
+    return min(previous)
 
 
 def card_name(card):
@@ -320,11 +394,51 @@ class CardSearch:
                 if not entry[1]:
                     del self._operation_locks[identity]
 
-    def _reply_detail(self, card):
-        if card.get("superpre"):
-            return self._detail(card)
-        # Random-card commands also call this directly. Merge same-card refreshes.
-        card_id = int(card['id'])
+    def _public_card(self, card_id):
+        from .statistics_card_names import public_index
+        return public_index(self.data_dir).get(str(int(card_id)))
+
+    def _local_release_lines(self, card_id):
+        """本地 card-release-dates.json 的首发日期；按文件指纹懒加载。"""
+        path = self.data_dir / 'cache' / 'card-release-dates.json'
+        try:
+            stamp = (path.stat().st_mtime_ns, path.stat().st_size)
+        except OSError:
+            return []
+        cache = getattr(self, '_release_dates_cache', None)
+        if cache is None or cache[0] != stamp:
+            mapping = {}
+            try:
+                rows = json.loads(path.read_text(encoding='utf-8-sig'))
+            except (OSError, ValueError):
+                rows = []
+            if isinstance(rows, list):
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    key = row.get('id')
+                    if str(key).isdigit():
+                        mapping[str(int(key))] = row.get('release') or {}
+            cache = self._release_dates_cache = (stamp, mapping)
+        release = cache[1].get(str(int(card_id))) or {}
+        result = []
+        for key, label in (('jp', 'OCG'), ('en', 'TCG'), ('sc', '简中')):
+            item = release.get(key) if isinstance(release, dict) else None
+            if not isinstance(item, dict):
+                continue
+            stamp_value, pack = item.get('date'), item.get('pack')
+            if not isinstance(stamp_value, str) or not isinstance(pack, str) or not pack.strip():
+                continue
+            try:
+                date.fromisoformat(stamp_value)
+            except ValueError:
+                continue
+            line = f'{label} {pack.strip()[:80]} ({stamp_value})'
+            if line not in result:
+                result.append(line)
+        return result[:6]
+
+    def _page_release(self, card_id):
         with self._operation_lock('release', card_id):
             with self.lock:
                 cached = self.release_cache.get(card_id)
@@ -363,13 +477,34 @@ class CardSearch:
                     self.release_cache.move_to_end(card_id)
                 while len(self.release_cache) > 128:
                     self.release_cache.popitem(last=False)
+        return lines, note
+
+    def _release_for(self, card_id):
+        local = self._local_release_lines(card_id)
+        if local:
+            return local, ''
+        return self._page_release(card_id)
+
+    def _reply_detail(self, card, *, localized=False):
+        if card.get("superpre"):
+            return self._detail(card, localized=localized)
+        # Random-card commands also call this directly. Merge same-card refreshes.
+        card_id = int(card['id'])
+        lines, note = self._release_for(card_id)
         # Image retrieval can wait on the network too; keep session/cache locks free.
-        reply = self._detail(card)
+        simplified_released = False
+        if localized:
+            from .reply_format import BEIJING
+            today = datetime.fromtimestamp(self.wall_clock(), BEIJING).date().isoformat()
+            simplified_released = any(line.startswith('简中 ') and line[-11:-1] <= today for line in lines)
+        reply = self._detail(card, localized=localized, simplified_released=simplified_released)
         extra = '\n'.join(lines)
         if note:
             extra += ('\n' if extra else '')+note
         result = CardReply(str(reply)+'\n\n'+extra, reply.image_url)
+        result.__dict__.update(reply.__dict__)
         result.selected_card = card
+        result.release_lines = lines
         return result
 
     @staticmethod
@@ -460,6 +595,99 @@ class CardSearch:
                 cache = self._public_names = (cards, names)
         return cache[1].get(key, ())
 
+    def _unique_cards(self, rows):
+        """Collapse verified identities, preferring matched public card records."""
+        if len(rows) < 2:
+            return rows
+        from .card_identity import reference
+
+        groups = {}
+        try:
+            database = (self.data_dir / 'bot.sqlite3').resolve().as_uri() + '?mode=ro'
+            with closing(sqlite3.connect(database, uri=True)) as db:
+                groups, _, _ = reference(db)
+        except sqlite3.Error:
+            pass
+        unique = OrderedDict()
+        for card in rows:
+            code = int(card['id'])
+            canonical = groups.get(code, (code,))[0]
+            previous = unique.get(canonical)
+            priority = (bool(card.get('superpre')), code != canonical)
+            if previous is None or priority < (bool(previous.get('superpre')),
+                                               int(previous['id']) != canonical):
+                unique[canonical] = card
+        return list(unique.values())
+
+    def _local_lookup(self, query):
+        """One catalog and matching policy for public aliases and super-pre names."""
+        from .statistics_card_names import public_index, _search_names
+
+        public = public_index(self.data_dir)
+        path = self.data_dir / 'cache' / 'superpre-cards.json'
+        try:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = None
+        with self._operation_lock('lookup-index', None):
+            previous = getattr(self, '_lookup_index', None)
+            if previous is None or previous[0] is not public or previous[1] != stamp:
+                cards = dict(public)
+                try:
+                    raw = json.loads(path.read_text(encoding='utf-8')) if stamp else {}
+                except (OSError, ValueError):
+                    raw = {}
+                if isinstance(raw, dict):
+                    for row in raw.values():
+                        if not isinstance(row, dict) or not str(row.get('id', '')).isdigit() or not row.get('name'):
+                            continue
+                        code = int(row['id'])
+                        cards.setdefault(str(code), dict(
+                            id=code, cn_name=row['name'], superpre=True,
+                            picture=row.get('picUrl') or '',
+                            text={'desc': row.get('desc') or '',
+                                  'types': re.sub(r'\s{2,}(?=\[)', '\n', row.get('types') or '', count=1)}))
+                entries = [(card, tuple(dict.fromkeys(normalize(name) for name in
+                            _search_names(card) if name))) for card in cards.values()]
+                previous = self._lookup_index = (public, stamp, cards, entries)
+        key = normalize(query)
+        if key.isascii() and key.isdigit():
+            card = previous[2].get(str(int(key)))
+            rows = [card] if card else [card for card, _ in previous[3]
+                                      if str(card.get('cid') or '') == key]
+            return rows, False
+        terms = tuple(dict.fromkeys(normalize(term) for term in query.split() if normalize(term)))
+        if not terms:
+            return [], False
+        matches = []
+        for card, names in previous[3]:
+            if key in names:
+                matches.append((0, 0, card))
+            elif any(all(term in name for term in terms) for name in names):
+                matches.append((1, 0, card))
+            elif len(terms) > 1:
+                best = None
+                for name in names:
+                    exact = [term in name for term in terms]
+                    if not any(hit and len(term) >= 2 for term, hit in zip(terms, exact)):
+                        continue
+                    missing = [term for term, hit in zip(terms, exact) if not hit]
+                    if not missing or any(len(term) < 4 or len(term) > 32 for term in missing):
+                        continue
+                    distances = [_substring_distance(term, name) for term in missing]
+                    if all(distance <= 2 for distance in distances):
+                        score = sum(distances)
+                        best = score if best is None else min(best, score)
+                if best is not None:
+                    matches.append((2, best, card))
+        matches.sort(key=lambda item: (item[0], item[1], len(normalize(card_name(item[2]))), int(item[2]['id'])))
+        exact = self._unique_cards([card for kind, _, card in matches if kind == 0])
+        if len(exact) == 1:
+            return exact, False
+        # Keep the existing per-session 100-card bound and five-card paging.
+        return self._unique_cards([card for _, _, card in matches])[:100], bool(matches and matches[0][0] == 2)
+
     def _library_types(self, card_id):
         from .statistics_local_cards import library_root
 
@@ -512,7 +740,7 @@ class CardSearch:
         star = "☆" if kind & 8388608 else "★"
         return f"{result}\n[{star}{rank}] {attack}/{defense if defense >= 0 else '?'}"
 
-    def _local_search(self, query, user, *, remote_unavailable=True):
+    def _local_search(self, query, user, *, remote_unavailable=True, localized=False):
         """百鸽缺少结果时，用本地 YGOPro 卡库兜底。"""
         from .statistics_card_names import matching_cards
         from .statistics_local_cards import local_index
@@ -520,11 +748,11 @@ class CardSearch:
         key = normalize(value)
         public_exact = self._public_exact_cards(key) if key else ()
         if len(public_exact) == 1:
-            return self._reply_detail(public_exact[0])
+            return self._reply_detail(public_exact[0], localized=localized)
         if remote_unavailable:
             superpre = self._superpre_cards(value)
             if superpre:
-                return self._show_search_results(user, value, superpre, 0, self.clock())
+                return self._show_search_results(user, value, superpre, 0, self.clock(), localized=localized)
         tokens = [normalize(part) for part in re.split(r"\s+", value) if normalize(part)]
         if not tokens:
             return "请输入要查的卡名。"
@@ -544,14 +772,14 @@ class CardSearch:
         cards = [dict(id=int(item["id"]), cn_name=item.get("cn_name") or "", local_ygopro=True,
                       text={"desc": item.get("description") or ""}) for item in rows[:20]]
         if len(cards) == 1:
-            return self._reply_detail(cards[0])
+            return self._reply_detail(cards[0], localized=localized)
         lines = [f"本地卡库找到 {len(cards)} 张" + ("（百鸽暂时连不上）" if remote_unavailable else "") + "："]
         lines += [f"{i + 1}. {card_name(card)}（{int(card['id']):08d}）"
                   for i, card in enumerate(cards[:10])]
         lines.append("请直接发送数字选择；候选只保存在当前会话。")
         with self.lock:
             self.sessions[str(user)] = {"query": value, "rows": cards, "offset": 0, "next": 0, "time": self.clock()}
-        return "\n".join(lines)
+        return CardCandidates("\n".join(lines), cards[:5])
 
     def api_has_exact_name(self, query):
         """百鸽 API 中是否存在与 query 归一化后完全同名的卡。"""
@@ -582,8 +810,15 @@ class CardSearch:
             aliases.update({normalize(k): str(v) for k, v in custom.items()})
         return aliases.get(normalize(query), query)
 
-    def _detail(self, card):
+    def _detail(self, card, *, localized=False, simplified_released=False):
         card_id = int(card["id"])
+        local = self._public_card(card_id)
+        if local:
+            card = dict(card)
+            for key in ('cn_name', 'sc_name', 'md_name', 'nwbbs_n', 'cnocg_n', 'jp_name', 'en_name', 'text', 'data'):
+                value = local.get(key)
+                if value not in (None, '', {}, []):
+                    card[key] = value
         text = card.get("text") or {}
         lines = [card_name(card), f"卡密：{card_id:08d}"]
         for name in (card.get("sc_name") or text.get("sc_name"), card.get("md_name") or text.get("md_name")):
@@ -616,6 +851,14 @@ class CardSearch:
             block.append(str(description)[:7000])
         if block:
             lines.append("\n".join(block))
+        picture = None
+        image_language = None
+        if localized:
+            from .qq_card_image_language import resolve
+
+            blob, image_language = resolve(self.data_dir, card_id, simplified_released=simplified_released)
+            if blob:
+                picture = 'base64://' + base64.b64encode(_qq_preview_bytes(blob)).decode('ascii')
         if card.get("superpre"):
             lines.append("萌卡超先行：https://mycard.world/ygopro/arena/#/superpre")
             lines.append("卡包及发售日期：萌卡超先行资料未提供")
@@ -625,17 +868,27 @@ class CardSearch:
                 source,
             ):
                 lines.append(f"原图：{source}")
-                picture = _superpre_preview(self.data_dir, card_id, source)
-            else:
+                if not picture:
+                    picture = _superpre_preview(self.data_dir, card_id, source)
+                    if picture and localized:
+                        image_language = 'unknown'
+            elif not localized:
                 picture = card_image_payload(card_id, self.data_dir)
         elif card.get("local_ygopro"):
             lines.append("资料来源：本地 YGOPro 卡库")
-            picture = card_image_payload(card_id, self.data_dir)
+            if not localized:
+                picture = card_image_payload(card_id, self.data_dir)
         else:
             lines.append(f"百鸽：https://ygocdb.com/card/{card_id}")
-            picture = card_image_payload(card_id, self.data_dir)
+            if not localized:
+                picture = card_image_payload(card_id, self.data_dir)
         reply = CardReply("\n\n".join(lines), picture)
         reply.selected_card = card
+        reply.card_cid = card.get('cid') or (local or {}).get('cid')
+        reply.image_language = image_language
+        reply.chinese_card_name = card.get('sc_name') or card.get('cn_name') or text.get('name') or ''
+        reply.card_type = str(types or '')
+        reply.card_effect = '\n'.join(str(part) for part in (pdesc, description) if part)
         return reply
 
     def _pendulum_scale(self, card_id):
@@ -658,7 +911,7 @@ class CardSearch:
             moment = self.clock() if now is None else now
             return moment - session["time"] < max_age
 
-    def handle(self, user, action, value="", purpose=None):
+    def handle(self, user, action, value="", purpose=None, *, localized_image=False):
         # Serialize this user only; other users can inspect candidates during fetch.
         user = str(user)
         with self._operation_lock("user", user):
@@ -667,11 +920,12 @@ class CardSearch:
                     self.sessions.pop(user, None)
                 else:
                     purpose = (self.sessions.get(user) or {}).get("purpose")
+            localized = localized_image and not purpose
             try:
-                reply = self._handle(user, action, value)
+                reply = self._handle(user, action, value, localized=localized)
             except OSError:
                 if action == "search":
-                    reply = self._local_search(value, user)
+                    reply = self._local_search(value, user, localized=localized)
                 else:
                     return "查卡接口暂时连不上，请稍后重试。"
             except (ValueError, KeyError, TypeError):
@@ -679,11 +933,11 @@ class CardSearch:
             with self.lock:
                 if user in self.sessions:
                     self.sessions[user]["purpose"] = purpose
-            if getattr(reply, "selected_card", None):
+            if isinstance(reply, CardCandidates) or getattr(reply, "selected_card", None):
                 reply.purpose = purpose
             return reply
 
-    def _handle(self, user, action, value):
+    def _handle(self, user, action, value, *, localized=False):
         now = self.clock()
         with self.lock:
             for key in list(self.sessions):
@@ -696,7 +950,7 @@ class CardSearch:
             index = int(value) - 1
             if index < 0 or index >= len(session["rows"]):
                 return "序号不在当前候选范围内，请使用列表中的序号。"
-            return self._reply_detail(session["rows"][index])
+            return self._reply_detail(session["rows"][index], localized=localized)
         if action == "next":
             if not session:
                 return "查卡候选已过期或不存在，请先发送“查卡 关键词”。"
@@ -706,12 +960,18 @@ class CardSearch:
                     return self._list(session)
             if not session["next"]:
                 session["offset"] = max(0, ((len(session["rows"]) - 1) // 5) * 5)
-                return "已经是最后一页。\n" + self._list(session)
+                reply = self._list(session)
+                return CardCandidates("已经是最后一页。\n" + reply, reply.candidates, offset=reply.offset)
             query, start = session["query"], session["next"]
         else:
             if not value.strip() or len(value) > 100:
                 return "格式：查卡 关键词（最多100字），例如：查卡 闪刀。"
             query, start = self._alias(value.strip()), 0
+            local_rows, approximate = self._local_lookup(query)
+            if local_rows:
+                if approximate:
+                    return self._save_search_candidates(user, query, local_rows, 0, now)
+                return self._show_search_results(user, query, local_rows, 0, now, localized=localized)
             key = normalize(query)
             public_exact = self._public_exact_cards(key)
             if len(public_exact) == 1:
@@ -719,11 +979,11 @@ class CardSearch:
                 with self.lock:
                     release = self.release_known.get(int(card["id"]))
                 if release and 0 <= self.wall_clock() - release["checked_at"] < 86400:
-                    return self._reply_detail(card)
+                    return self._reply_detail(card, localized=localized)
             superpre = self._superpre_cards(query)
             exact = [card for card in superpre if key in (str(card["id"]), normalize(card["cn_name"]))]
             if not public_exact and len(exact) == 1:
-                return self._reply_detail(exact[0])
+                return self._reply_detail(exact[0], localized=localized)
         result = self._request("?" + urlencode({"search": query, "start": start}))
         rows = result.get("result")
         if not isinstance(rows, list):
@@ -738,25 +998,26 @@ class CardSearch:
             if len(matches) == 1:
                 with self.lock:
                     self.sessions.pop(user, None)
-                return self._reply_detail(matches[0])
+                return self._reply_detail(matches[0], localized=localized)
             ids = {int(row["id"]) for row in rows}
             superpre = [card for card in superpre if card["id"] not in ids]
             exact = [card for card in superpre if key in (str(card["id"]), normalize(card["cn_name"]))]
             if not matches and len(exact) == 1:
-                return self._reply_detail(exact[0])
+                return self._reply_detail(exact[0], localized=localized)
             rows = rows + superpre
             if not rows:
-                return self._local_search(query, user, remote_unavailable=False)
-            return self._show_search_results(user, query, rows, next_start, now)
+                return self._local_search(query, user, remote_unavailable=False, localized=localized)
+            return self._show_search_results(user, query, rows, next_start, now, localized=localized)
         if not rows:
             return "没有找到卡片，请换卡名片段、多关键词或卡密。"
         return self._save_search_candidates(user, query, rows, next_start, now)
 
-    def _show_search_results(self, user, query, rows, next_start, now):
+    def _show_search_results(self, user, query, rows, next_start, now, *, localized=False):
+        rows = self._unique_cards(rows)
         if not rows:
             return "没有找到卡片，请换卡名片段、多关键词或卡密。"
         if len(rows) == 1:
-            return self._reply_detail(rows[0])
+            return self._reply_detail(rows[0], localized=localized)
         return self._save_search_candidates(user, query, rows, next_start, now)
 
     def _save_search_candidates(self, user, query, rows, next_start, now):
@@ -777,4 +1038,4 @@ class CardSearch:
                   + ("［超先行］" if card.get("superpre") else "")
                   for i, card in enumerate(session["rows"]) if offset <= i < offset + 5]
         lines.append("2分钟内直接发数字查看，发 next 翻页。序号对应你在当前会话中的列表；群里有候选时同样无需@。")
-        return "\n".join(lines)
+        return CardCandidates("\n".join(lines), session["rows"][offset:offset + 5], offset=offset)

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import re
 import sqlite3
 import threading
+import tempfile
 import time
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
@@ -17,6 +19,44 @@ from zipfile import ZipFile, BadZipFile
 
 from .card_search import CardReply, card_name, normalize
 from .daily_card import DailyCards
+
+
+def validate_limits(data):
+    """Validate the OCG current/history tables before replacing a good snapshot."""
+    if not isinstance(data, dict) or not isinstance(data.get('ja'), dict):
+        raise ValueError('missing OCG data')
+    current = data['ja']
+    date.fromisoformat(current.get('date', ''))
+    old = (data.get('old') or {}).get('ja', {})
+    if not isinstance(old, dict):
+        raise ValueError('invalid OCG history')
+    for stamp, table in [(current['date'], current), *old.items()]:
+        date.fromisoformat(stamp)
+        if not isinstance(table, dict) or any(
+                not isinstance(table.get(field), dict)
+                for field in ('forbidden', 'limited', 'semi_limited')):
+            raise ValueError('incomplete banlist')
+    return data
+
+
+def save_limits_snapshot(data_dir, data, checked_at=None):
+    validate_limits(data)
+    path = Path(data_dir) / 'cache' / 'card-limits.json'
+    raw = json.dumps({'checked_at': time.time() if checked_at is None else checked_at,
+                      'payload': data}, ensure_ascii=False).encode('utf-8')
+    if len(raw) > 8 * 1024 * 1024:
+        raise ValueError('limits snapshot too large')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='card-limits.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
 
 
 class PagedReply(str):
@@ -204,10 +244,35 @@ class CardExtras:
         raise ValueError('unknown action')
 
     def _limits(self):
+        # Daily writer owns refreshes. A stale good snapshot stays available when
+        # the source is down; file replacement is visible without a QQ restart.
+        path = self.search.data_dir / 'cache' / 'card-limits.json'
+        try:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            previous = getattr(self, '_limits_snapshot', None)
+            if previous and previous[0] == stamp:
+                return previous[1]
+            if stat.st_size > 8 * 1024 * 1024:
+                raise ValueError('limits snapshot too large')
+            document = json.loads(path.read_text(encoding='utf-8'))
+            checked = document['checked_at']
+            if not isinstance(checked, (int, float)) or not 0 < checked <= time.time() + 60:
+                raise ValueError('invalid limits check time')
+            data = validate_limits(document['payload'])
+            self._limits_snapshot = (stamp, data)
+            return data
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            previous = getattr(self, '_limits_snapshot', None)
+            if previous:
+                return previous[1]
         with self.search.lock:
             data = self.search._request('limits.json?show=all')
-        if not isinstance(data.get('ja'), dict):
-            raise ValueError('missing OCG data')
+        validate_limits(data)
+        try:
+            save_limits_snapshot(self.search.data_dir, data)
+        except OSError:
+            pass
         return data
 
     def _select_table(self, month=''):

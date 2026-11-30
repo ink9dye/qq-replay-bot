@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import sqlite3
 import threading
 import time
 import urllib.request
@@ -112,9 +113,27 @@ def observed_decks(path: Path):
     return ()
 
 
-def matchup_labels(replay: dict, path: Path, cache_root: Path):
+def _stat_titles(db, replay: dict) -> dict:
+    """统计库已识别的卡组名；没有库/没有该局时返回空。"""
+    digest = str(replay.get('digest') or '')
+    if not digest or db is None:
+        return {}
+    try:
+        rows = db.execute(
+            "SELECT v.player, b.deck_type FROM stat_views v "
+            "JOIN stat_builds b ON b.fingerprint=v.build WHERE v.digest=?",
+            (digest,)).fetchall()
+    except sqlite3.Error:
+        return {}
+    return {str(row[0]): str(row[1]) for row in rows if row[1]}
+
+
+def matchup_labels(replay: dict, path: Path, cache_root: Path, db=None):
     titles = {name: observed_title(list(main), list(extra), [], cache_root)
               for name, main, extra in observed_decks(path)}
+    for name, title in _stat_titles(db, replay).items():
+        if title:
+            titles[name] = title
     players = [name for name in replay['players'] if name and name != '[Server]'][:4]
     if len(players) == 4:
         players = [players[0], players[2], players[1], players[3]]

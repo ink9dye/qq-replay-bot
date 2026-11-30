@@ -344,6 +344,12 @@ class Store:
         with self._lock, self._db:
             return purge(self._db, now)
 
+    def fact_versions(self) -> dict:
+        """每场事实当前入库的解析版本；启动同步据此跳过重复导入。"""
+        with self._lock:
+            return {row['digest']: int(row['report_version'] or 0)
+                    for row in self._db.execute('SELECT digest, report_version FROM stat_games')}
+
     def close(self) -> None:
         with self._lock:
             if self._db is None:

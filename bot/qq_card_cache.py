@@ -290,8 +290,13 @@ def _load_winrate(path):
     return item if isinstance(item, dict) else None
 
 
-def winrate_get(database, data_dir, now, card_name=None, *, code=None):
-    """返回 (payload, code)；未命中/过期/损坏返回 (None, code)。"""
+def winrate_get(database, data_dir, now, card_name=None, *, code=None, limit=None,
+                payload_key='payload'):
+    """返回 (payload, code)；未命中/过期/损坏返回 (None, code)。
+
+    QQ 与网页/查询 API 共用这一份读取：同一个 schema 闸门、同一个 `shrink` 裁剪；
+    `payload_key` 只决定读 QQ 的 Top5 档（payload）还是 20 行档（payload20）。
+    """
     from .card_usage_pie import normalize, resolve_card
     if code is None:
         meta = snapshot_meta(database)
@@ -310,16 +315,27 @@ def winrate_get(database, data_dir, now, card_name=None, *, code=None):
     built = item.get('built_at')
     if not isinstance(built, (int, float)) or not 0 <= float(now) - float(built) <= WINRATE_MAX_AGE:
         return None, int(code)
-    payload = item.get('payload')
-    # 旧版档案没有反向臂；按未命中处理，让调用方实时算并写回 schema=2。
-    if not isinstance(payload, dict) or payload.get('schema') != 2:
+    payload = item.get(payload_key) or item.get('payload')
+    # 只有 schema 3 带 综合/主卡局/Side局 三段。旧档案按未命中处理，现场算一次并写回
+    # （维护者 2026-11-30 确认：预存没命中也应该现场补算去查）。
+    if not isinstance(payload, dict) or payload.get('schema') != 3:
         return None, int(code)
+    if not isinstance(payload.get('sections'), dict):
+        # 早期 schema 3 档案的 payload20 被裁掉了 sections；退回带三段的那一份。
+        other = item.get('payload') if payload_key == 'payload20' else item.get('payload20')
+        if isinstance(other, dict) and isinstance(other.get('sections'), dict):
+            payload = other
+    if limit is not None:
+        from .card_winrate import shrink
+        payload = shrink(payload, limit)
     return payload, int(code)
 
 
-def winrate_put(database, code, payload, now):
+def winrate_put(database, code, payload, now, payload20=None):
     """写入胜率档案；payload 不能 JSON 序列化时静默跳过。"""
     item = dict(version=VERSION, built_at=float(now), code=int(code), payload=payload)
+    if payload20 is not None:
+        item['payload20'] = payload20
     try:
         _atomic_gzip(winrate_path(database, code), item)
     except (OSError, TypeError, ValueError):

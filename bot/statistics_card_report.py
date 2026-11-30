@@ -395,21 +395,34 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
     view_index = {key: position for position, key in enumerate(view_keys)}
     summary_unset = {}
     summary_selected_count = 0
+    cached_facts_used = False
 
     def _chunks(items, size=300):
         for start in range(0, len(items), size):
             yield items[start:start + size]
 
-    def _summary_tables(selected_table, builds_table):
+    def _summary_tables(selected_table, builds_table, cached_only=False):
         """从 BLOB 摘要读；任何覆盖缺口都整体回退原表，避免混用两套口径。"""
-        from .statistics_card_summary import decode_view, load_builds
+        from .statistics_card_summary import decode_build, decode_view, load_builds
 
-        nonlocal summary_selected_count
+        nonlocal summary_selected_count, cached_facts_used
         builds = [r[0] for r in db.execute('SELECT build FROM ' + builds_table)]
+        keys = {(r[0], r[1]) for r in db.execute('SELECT digest,player FROM ' + selected_table)}
+        cached = basis.get('card_sets') or {}
+        cached_builds = cached.get('builds') or {}
+        cached_views = cached.get('views') or {}
+        from_snapshot = (all(build in cached_builds for build in builds)
+                         and (not needs_facts or all(key in cached_views for key in keys)))
+        if cached_only and not from_snapshot:
+            return None
         copies = []
         seen_builds = set()
         for chunk in _chunks(builds, 400):
-            for item in load_builds(db, chunk):
+            stored = (
+                ((build, part, code, count) for build in chunk
+                 for part, code, count in decode_build(cached_builds[build]))
+                if from_snapshot else load_builds(db, chunk))
+            for item in stored:
                 copies.append(item)
                 seen_builds.add(item[0])
         missing_builds = set(builds) - seen_builds
@@ -419,14 +432,18 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
                 'SELECT build,partition,code,SUM(copies) copies FROM stat_build_cards '
                 'WHERE build IN (%s) GROUP BY build,partition,code' % marks, chunk))
         if not needs_facts:
+            cached_facts_used = cached_facts_used or from_snapshot
             return copies, []
         facts = []
         seen_views = set()
         # Drive by the selected primary keys in one pass instead of issuing a
         # composite IN query for every batch of views.
-        for digest, player, data in db.execute(
+        view_data = (
+            ((digest, player, cached_views[digest, player]) for digest, player in keys)
+            if from_snapshot else db.execute(
                 'SELECT s.digest,s.player,v.data FROM ' + selected_table + ' s '
-                'CROSS JOIN stat_view_card_sets v ON v.digest=s.digest AND v.player=s.player'):
+                'CROSS JOIN stat_view_card_sets v ON v.digest=s.digest AND v.player=s.player'))
+        for digest, player, data in view_data:
             key = digest, player
             for part, code, drawn, used, uad, initial in decode_view(data):
                 seen_views.add(key)
@@ -441,7 +458,6 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
                         facts.append((code, digest, player, part, 1))
                 else:
                     facts.append((code, digest, player, part, drawn, used, uad, initial))
-        keys = {(row[0], row[1]) for row in db.execute('SELECT digest,player FROM ' + selected_table)}
         missing_views = keys - seen_views
         for chunk in _chunks(list(missing_views), 300):
             marks = ','.join('(?,?)' for _ in chunk)
@@ -468,6 +484,7 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
                     if position is not None:
                         summary_unset.setdefault((code, part), set()).add(position)
         summary_selected_count += len(keys)
+        cached_facts_used = cached_facts_used or from_snapshot
         return copies, facts
 
     def read_raw_tables(selected_table="_report_selected", builds_table="_report_builds"):
@@ -475,9 +492,9 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
         # 逐个扫索引反而比解码摘要慢，仍走摘要。未指定卡号也走摘要。
         direct = needed_codes is not None and len(needed_codes) <= 2
         got = None
-        if not direct:
+        if not direct or basis.get('card_sets'):
             try:
-                got = _summary_tables(selected_table, builds_table)
+                got = _summary_tables(selected_table, builds_table, cached_only=direct)
             except Exception:
                 got = None
         if got is not None:
@@ -752,6 +769,7 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
                           filter_exclusion_unit='first_failing_filter_per_perspective',
                           excluded_by_opening=excluded_by_opening,
                           snapshot_at=snapshot.get('built_at'),
+                          card_facts_snapshot_at=snapshot.get('built_at') if cached_facts_used else None,
                           snapshot_age_seconds=snapshot.get('age'),
                           snapshot_stale=bool(snapshot.get('stale'))),
         base=dict(denominator=base['denominator'], wins=base['wins'], rate=base['percentage'],

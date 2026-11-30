@@ -1,6 +1,65 @@
 """行卡组玩家视角对列卡组；小局胜负与实际先后攻，不使用整场结果。"""
 from .top100 import eligible_views
-from .card_statistics import win_rate
+import json
+from zipfile import ZipFile, BadZipFile
+
+
+def filter_snapshot(path, matrix, rows, columns, first_player, include_samples):
+    """Filter the samples already published with the default 200/200 matrix."""
+    from .statistics_matrix_cell import _key
+    try:
+        with ZipFile(path.with_suffix('.cells.zip')) as archive:
+            meta = json.loads(archive.read('meta.json'))
+            if (meta.get('version') != 1 or meta['stamp'] != path.stat().st_mtime_ns
+                    or meta['generated_at'] != matrix['generated_at']
+                    or meta['rank_scope'] != matrix['rank_scope']):
+                return None
+            cells = []
+            selected = []
+            for cell in matrix['cells']:
+                row, column = cell['row'], cell['column']
+                if rows and row not in rows or columns and column not in columns:
+                    continue
+                fields = ('digest', 'player', 'deck_type', 'outcome', 'first_player', 'recorded_at')
+                samples = [{key: sample[key] for key in fields}
+                           for sample in json.loads(archive.read(_key(row, column)))]
+                if first_player is not None:
+                    samples = [s for s in samples if s['first_player'] == int(first_player)]
+                if not samples:
+                    continue
+                result = dict(
+                    row=row, column=column, metrics=matrix_win_rate(samples),
+                    perspectives=len(samples),
+                    first=matrix_win_rate([s for s in samples if s['first_player'] == 1]),
+                    second=matrix_win_rate([s for s in samples if s['first_player'] == 0]),
+                    unknown_first=sum(s['first_player'] is None for s in samples))
+                if include_samples:
+                    result.update(small_games=len({s['digest'] for s in samples}),
+                                  samples=sorted(samples, key=lambda s:s['recorded_at'], reverse=True))
+                cells.append(result)
+                selected.extend(samples)
+        usage = {r['deck_type']:r['players'] for r in matrix['deck_usage']}
+        return dict(matrix, cells=cells,
+                    rows=deck_order({c['row'] for c in cells}, usage),
+                    columns=deck_order({c['column'] for c in cells}, usage),
+                    total=matrix_win_rate(selected), perspectives=len(selected),
+                    small_games=len({s['digest'] for s in selected}),
+                    filters=dict(rows=list(rows), columns=list(columns),
+                                 first_player=first_player, internal_only=False))
+    except (OSError, BadZipFile, KeyError, ValueError, TypeError, RuntimeError):
+        return None
+
+
+def matrix_win_rate(rows):
+    """矩阵胜率：胜/(胜+负)，平局和未知胜负都不进分母。"""
+    wins = sum(r['outcome'] == 'win' for r in rows)
+    losses = sum(r['outcome'] == 'loss' for r in rows)
+    draws = sum(r['outcome'] == 'draw' for r in rows)
+    denominator = wins + losses
+    return dict(numerator=wins, denominator=denominator,
+                percentage=100 * wins / denominator if denominator else None,
+                unknown_samples=len(rows) - denominator - draws,
+                wins=wins, losses=losses, draws=draws)
 
 
 def deck_usage(db,replay_root,now,basis=None):
@@ -34,39 +93,51 @@ def deck_order(labels,usage):
     return sorted(labels,key=lambda label:(label is None,-usage.get(label,0),label or ''))
 
 
-def query(db,replay_root,now,rows=(),columns=(),first_player=None,internal_only=False,include_samples=True):
-    basis=eligible_views(db,replay_root,now,internal_only,annotate_series=False)
+def matching_views(db,basis):
     opponents={}
     for row in db.execute('SELECT v.digest,v.player,b.deck_type FROM stat_views v JOIN stat_builds b ON b.fingerprint=v.build'):
         opponents.setdefault(row['digest'],[]).append(dict(row))
-    groups={};selected=[]
+    # 行和列都使用 eligible_views 归一后的 deck_type（同场首局命名）。
+    # 对手不在本次有效视角集合时退回其本局原始构筑标签。
+    labels={(view['digest'],view['player']):view['deck_type'] for view in basis['views']}
     for row in basis['views']:
         other=[p for p in opponents.get(row['digest'],[]) if p['player']!=row['player']]
         if len(other)!=1:continue
-        column=other[0]['deck_type'];label=row['deck_type']
+        opponent=other[0]['player']
+        yield row,labels.get((row['digest'],opponent),other[0]['deck_type']),opponent
+
+
+def query(db,replay_root,now,rows=(),columns=(),first_player=None,internal_only=False,include_samples=True,cell_groups=None):
+    basis=eligible_views(db,replay_root,now,internal_only,annotate_series=False)
+    groups={};selected=[]
+    for row,column,opponent in matching_views(db,basis):
+        label=row['deck_type']
         if rows and label not in rows or columns and column not in columns:continue
         if first_player is not None and row['first_player']!=int(first_player):continue
         sample=dict(digest=row['digest'],player=row['player'],deck_type=label,outcome=row['outcome'],first_player=row['first_player'],recorded_at=row['recorded_at'])
         groups.setdefault((label,column),[]).append(sample);selected.append(sample)
+        if cell_groups is not None:
+            cell_groups.setdefault((label,column),[]).append(
+                dict(sample,build=row['build'],opponent=opponent,expires_at=row['expires_at']))
     cells=[]
     for (label,column),samples in groups.items():
-        cell=dict(row=label,column=column,metrics=win_rate(samples),perspectives=len(samples),small_games=len({s['digest'] for s in samples}),
-            first=win_rate([s for s in samples if s['first_player']==1]),second=win_rate([s for s in samples if s['first_player']==0]),
+        cell=dict(row=label,column=column,metrics=matrix_win_rate(samples),perspectives=len(samples),small_games=len({s['digest'] for s in samples}),
+            first=matrix_win_rate([s for s in samples if s['first_player']==1]),second=matrix_win_rate([s for s in samples if s['first_player']==0]),
             unknown_first=sum(s['first_player'] is None for s in samples))
         if include_samples:
             cell['samples']=sorted(samples,key=lambda s:s['recorded_at'],reverse=True)
         else:
-            # 页面只用 metrics/perspectives；逐格明细由 matrix-cell 按需返回。
-            cell={k:cell[k] for k in ('row','column','metrics','perspectives')}
+            # 缓存保留三组汇总；逐局明细由 matrix-cell 按需返回。
+            cell={k:cell[k] for k in ('row','column','metrics','perspectives','first','second','unknown_first')}
         cells.append(cell)
     usage=deck_usage(db,replay_root,now,basis)
     order=lambda label:(label is None,-usage.get(label,0),label or '')
     usage_rows=[dict(deck_type=label,players=count) for label,count in
                 sorted(usage.items(),key=lambda item:(-item[1],item[0]))]
     return dict(generated_at=now,roster={k:v for k,v in basis['roster'].items() if k!='members'},
-        unit='row_player_small_game_perspective_against_column_deck',draws_in_denominator=True,
+        unit='row_player_small_game_perspective_against_column_deck',draws_in_denominator=False,
         rows=sorted({c['row'] for c in cells},key=order),columns=sorted({c['column'] for c in cells},key=order),cells=cells,
         deck_usage=usage_rows,usage_basis='current_top100_latest_valid_build_distinct_player',
-        total=win_rate(selected),perspectives=len(selected),small_games=len({s['digest'] for s in selected}),
+        total=matrix_win_rate(selected),perspectives=len(selected),small_games=len({s['digest'] for s in selected}),
         filters=dict(rows=list(rows),columns=list(columns),first_player=first_player,internal_only=internal_only),
         data_quality=basis['diagnostics'],classification_revision=basis['classification_revision'])

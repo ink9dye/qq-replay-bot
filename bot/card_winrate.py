@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import copy
 import sqlite3
 from collections import Counter
 import threading
@@ -23,6 +24,9 @@ MATCHUP_MIN_GAMES = 10
 MATCHUP_FALLBACK_GAMES = 5
 MATCHUP_LIMIT = 5
 SAMPLE_WARN = 200
+# 档案结构版本：3 起带 综合/主卡局/Side局 三段；旧档案按未命中处理，实时补算后写回。
+SCHEMA = 3
+SPLITS = ('all', 'main', 'side')
 
 
 def resolve_card(database, query):
@@ -112,34 +116,9 @@ def _compute(database, replay_root, now, code, limit=MATCHUP_LIMIT):
             else:
                 decks = _popular_decks(db, replay_root, now)
         with phase('winrate_summary'):
-            used = _summarize(db, replay_root, now, selected, facts, opponents, decks, limit)
-            # initial_count is opening-hand evidence; drawn also includes later draws.
-            opening_facts = {key: dict(fact, used=(int(fact['initial_count'] > 0)
-                             if fact.get('initial_count') is not None else None))
-                             for key, fact in facts.items()}
-            opening = _summarize(db, replay_root, now, selected, opening_facts, opponents, decks, limit)
-            opening['matchups']['unit'] = 'initial_hand_small_game_perspective'
-            # 反向臂：同一批带此卡视角里的没使用 / 起手无；未知不计。
-            not_used_facts = _arm_facts(facts, selected, lambda row, fact: (
-                fact['used'] == 0 and row.get('usage_complete') == 1)
-                if fact.get('used') is not None else None)
-            opening_not_facts = _arm_facts(facts, selected, lambda row, fact: (
-                int(fact['initial_count']) == 0)
-                if fact.get('initial_count') is not None else None)
-            not_used = _summarize(db, replay_root, now, selected, not_used_facts, opponents, [], limit)
-            opening_not = _summarize(db, replay_root, now, selected, opening_not_facts,
-                                     opponents, [], limit)
-            for row in (used['matchups']['rows'] + used['popular_matchups']['rows']):
-                row['other'] = _deck_bucket(db, selected, not_used_facts, opponents, row['deck_type'])
-            for row in (opening['matchups']['rows'] + opening['popular_matchups']['rows']):
-                row['other'] = _deck_bucket(db, selected, opening_not_facts, opponents, row['deck_type'])
-    baseline = _baseline(basis)
-    sample = dict(used=_known_games(used['matchups']['base']) + _known_games(not_used['matchups']['base']),
-                  opening=_known_games(opening['matchups']['base']) + _known_games(opening_not['matchups']['base']))
-    return dict(card=info['canonical_card'], schema=2, **used, opening=opening,
-                not_used=dict(base=not_used['matchups']['base'], order=not_used['order']),
-                opening_not=dict(base=opening_not['matchups']['base'], order=opening_not['order']),
-                baseline=baseline, sample=sample)
+            payload = build_payload(db, replay_root, now, code, info, selected, facts,
+                                    opponents, decks, _baselines(basis), None, limit)
+    return payload
 
 
 def _card_views(db, basis, code):
@@ -192,6 +171,83 @@ def _bucket(rows):
 def _baseline(basis):
     return {seat: _bucket([row for row in basis if row.get('first_player') == value])
             for seat, value in (('first', 1), ('second', 0))}
+
+
+def _split_rows(rows, split):
+    """综合=全部；主卡局=该场第 1 局；Side局=该场第 2/3 局。局次未知只进综合。"""
+    if split == 'all':
+        return rows
+    if split == 'main':
+        return [row for row in rows if row.get('observed_game_no') == 1]
+    return [row for row in rows if (row.get('observed_game_no') or 0) >= 2]
+
+
+def _baselines(basis):
+    """三段各自的全前200基准：只看该段座位明确的视角。"""
+    return {split: _baseline(_split_rows(basis, split)) for split in SPLITS}
+
+
+def build_payload(db, replay_root, now, code, info, selected, facts, opponents, decks,
+                  baselines, name=None, limit=MATCHUP_LIMIT):
+    """综合 / 主卡局 / Side局 三段共用同一批人口、事实、对手与热门卡组，口径不变。"""
+    # initial_count is opening-hand evidence; drawn also includes later draws.
+    opening_facts = {key: dict(fact, used=(int(fact['initial_count'] > 0)
+                     if fact.get('initial_count') is not None else None))
+                     for key, fact in facts.items()}
+    # 反向臂：同一批带此卡视角里的没使用 / 起手无；未知不计。
+    not_used_facts = _arm_facts(facts, selected, lambda row, fact: (
+        fact['used'] == 0 and row.get('usage_complete') == 1)
+        if fact.get('used') is not None else None)
+    opening_not_facts = _arm_facts(facts, selected, lambda row, fact: (
+        int(fact['initial_count']) == 0)
+        if fact.get('initial_count') is not None else None)
+
+    def arm(rows, arm_facts, other_facts):
+        data = _summarize(db, replay_root, now, rows, arm_facts, opponents, decks, limit)
+        other = _summarize(db, replay_root, now, rows, other_facts, opponents, [], limit)
+        for row in (data['matchups']['rows'] + data['popular_matchups']['rows']):
+            row['other'] = _deck_bucket(db, rows, other_facts, opponents, row['deck_type'])
+        return data, dict(base=other['matchups']['base'], order=other['order'])
+
+    payload = dict(card=info['canonical_card'], code=code, name=name,
+                   generated_at=float(now), schema=SCHEMA, baseline=baselines)
+    sections = {}
+    for split in SPLITS:
+        rows = _split_rows(selected, split)
+        used, not_used = arm(rows, facts, not_used_facts)
+        opening, opening_not = arm(rows, opening_facts, opening_not_facts)
+        opening['matchups']['unit'] = 'initial_hand_small_game_perspective'
+        sample = dict(
+            used=_known_games(used['matchups']['base']) + _known_games(not_used['base']),
+            opening=_known_games(opening['matchups']['base']) + _known_games(opening_not['base']))
+        block = dict(used=used, opening=opening, not_used=not_used,
+                     opening_not=opening_not, sample=sample, games=len(rows),
+                     no_game_no=sum(1 for row in rows if not row.get('observed_game_no')))
+        if split == 'all':
+            payload.update(used, opening=opening, not_used=block['not_used'],
+                           opening_not=block['opening_not'], sample=sample,
+                           games=block['games'], no_game_no=block['no_game_no'])
+        else:
+            sections[split] = block
+    payload['sections'] = sections
+    return payload
+
+
+def shrink(payload, limit):
+    """按入口上限裁对手卡组行；QQ 要 5 行、API/安卓按请求 limit，结构与口径完全相同。"""
+    value = copy.deepcopy(payload)
+    blocks = [[value, value.get('opening') or {}]]
+    for split in ('main', 'side'):
+        block = (value.get('sections') or {}).get(split) or {}
+        blocks.append([block.get('used') or {}, block.get('opening') or {}])
+    for pair in blocks:
+        for section in pair:
+            matchups = section.get('matchups')
+            if isinstance(matchups, dict):
+                rows = matchups.get('rows') or []
+                matchups['rows'] = rows[:limit]
+                matchups['limit'] = limit
+    return value
 
 
 def _arm_facts(facts, selected, predicate):
@@ -297,37 +353,42 @@ def _difference(left, right):
     decided_right = int(right.get('wins') or 0) + int(right.get('losses') or 0)
     if not decided_left or not decided_right:
         return '—'
-    return '%+.1fpp' % (100 * left['wins'] / decided_left
-                        - 100 * right['wins'] / decided_right)
+    value = (100 * left['wins'] / decided_left
+             - 100 * right['wins'] / decided_right)
+    # 方向用 ↑/↓，单位写 %（数值仍是百分点差）；相等时不带箭头。
+    arrow = '↑' if value > 0 else ('↓' if value < 0 else '')
+    return '%s%.1f%%' % (arrow, abs(value))
 
 
-def _table_lines(data, other, left_name, right_name):
-    """伪装成列表：按显示宽度补齐，列名 + 总体/先攻/后攻。"""
-    widths = (4, 6, 6, 7)
+def _samples(left, right):
+    """差值背后的样本量：胜+负，与胜率同一分母，形如（样本数：11|2）。"""
+    def decided(bucket):
+        bucket = bucket or {}
+        return int(bucket.get('wins') or 0) + int(bucket.get('losses') or 0)
+    return '（样本数：%d|%d）' % (decided(left), decided(right))
+
+
+def _table_lines(rows, left_name, right_name):
+    """伪装成列表：按显示宽度补齐；rows 为 (行名, 左臂, 右臂)。"""
+    widths = (6, 6, 6, 7)
     lines = [
         _pad('项目', widths[0]) + '｜' + _pad(left_name, widths[1]) + '｜'
-        + _pad(right_name, widths[2]) + '｜' + _pad('差', widths[3]),
+        + _pad(right_name, widths[2]) + '｜' + _pad('差值', widths[3]),
     ]
-    pairs = (
-        ('总体', (data.get('matchups') or {}).get('base'), other.get('base')),
-        ('先攻', (data.get('order') or {}).get('first'),
-         (other.get('order') or {}).get('first')),
-        ('后攻', (data.get('order') or {}).get('second'),
-         (other.get('order') or {}).get('second')),
-    )
-    for label, left, right in pairs:
+    for label, left, right in rows:
         lines.append(_pad(label, widths[0]) + '｜' + _pad(_percent(left), widths[1]) + '｜'
                      + _pad(_percent(right), widths[2]) + '｜'
-                     + _pad(_difference(left, right), widths[3]))
+                     + _pad(_difference(left, right), widths[3]) + _samples(left, right))
     return lines
 
 
 def _section_lines(heading, rows, left_name, right_name):
-    lines = [f'【{heading}】{left_name} ｜ {right_name} ｜ 差']
+    lines = [f'【{heading}】{left_name} ｜ {right_name} ｜ 差值']
     for row in rows:
         lines.append(f"{row.get('deck_type') or '未识别'} {_percent(row)} ｜ "
                      f"{_percent(row.get('other'))} ｜ "
-                     f"{_difference(row, row.get('other'))}")
+                     f"{_difference(row, row.get('other'))}"
+                     + _samples(row, row.get('other')))
     if not rows:
         lines.append('—')
     return lines
@@ -355,33 +416,156 @@ def _legacy_message(payload, *, opening=False):
     return '\n'.join(line.rstrip() for line in lines)
 
 
-def message(payload, *, opening=False, footer=None):
-    """Render one perspective: 使用/没使用 or 起手有/起手无。"""
-    from .reply_format import title
+SMALL_N = 30
 
+
+def _decided(bucket):
+    bucket = bucket or {}
+    return int(bucket.get('wins') or 0) + int(bucket.get('losses') or 0)
+
+
+def _pp(left, right):
+    """差值：+6.5pp / -0.7pp / 0.0pp；任一侧没有有效局时写 —。"""
+    left_n, right_n = _decided(left), _decided(right)
+    if not left_n or not right_n:
+        return '—'
+    value = 100 * (left or {})['wins'] / left_n - 100 * (right or {})['wins'] / right_n
+    return '%+.1fpp' % value
+
+
+def _n_text(left, right):
+    return 'n=%d|%d' % (_decided(left), _decided(right))
+
+
+def _row_line(label, left, right):
+    line = '%s：%s/%s，%s；%s' % (label, _percent(left), _percent(right),
+                                 _pp(left, right), _n_text(left, right))
+    if min(_decided(left), _decided(right)) < SMALL_N:
+        line += '〔小样本〕'
+    return line
+
+
+def _block(payload, opening, split):
+    """取一条臂在某个局次段的数据、反向臂与样本量。"""
+    if split == 'all':
+        data = (payload.get('opening') or {}) if opening else payload
+        other = (payload.get('opening_not') if opening else payload.get('not_used')) or {}
+        sample = (payload.get('sample') or {}).get('opening' if opening else 'used')
+    else:
+        block = (payload.get('sections') or {}).get(split) or {}
+        data = (block.get('opening') if opening else block.get('used')) or {}
+        other = (block.get('opening_not') if opening else block.get('not_used')) or {}
+        sample = (block.get('sample') or {}).get('opening' if opening else 'used')
+    return data, other, sample
+
+
+def _splits(payload):
+    if isinstance(payload.get('sections'), dict) and payload['sections']:
+        return (('all', '综合'), ('main', '主卡局'), ('side', 'Side局'))
+    return (('all', '综合'),)
+
+
+def _baseline_text(payload, splits, opening):
+    raw = payload.get('baseline') or {}
+    parts = []
+    for split, label in splits:
+        first = (raw.get(split) or {}).get('first')
+        if first is None and split == 'all':
+            first = raw.get('first')
+        parts.append('%s%s' % (label, _percent(first or {})))
+    return '环境先攻基准（仅参照）：' + '｜'.join(parts)
+
+
+def _head(payload, opening, splits, sample):
+    """标题 + 读法 + 差值定义 + 基准；每条消息都自带，单条被点开也能读。"""
     name = payload.get('name') or f"#{payload['code']}"
-    if payload.get('schema') != 2:
-        return _legacy_message(payload, opening=opening)
-    data = (payload.get('opening') or {}) if opening else payload
-    other = ((payload.get('opening_not') if opening else payload.get('not_used')) or {})
     label = '起手' if opening else '使用'
     left_name, right_name = ('起手有', '起手无') if opening else ('使用', '没使用')
-    baseline = (payload.get('baseline') or {}).get('first') or {}
-    sample = (payload.get('sample') or {}).get('opening' if opening else 'used')
-    sample_text = f'{sample}' + ('（样本量少）' if isinstance(sample, int) and sample < SAMPLE_WARN else '')
-    lines = [
-        title(name, f'前200单卡胜率 · {label} · 样本量：{sample_text}'),
-        f'范围：带此卡构筑 ｜ 基准：全部前200，先攻 {_percent(baseline)}',
+    return [
+        f'{name}｜单卡胜率·{label}｜双方前200',
+        f'有效小局{sample}',
+        f'读法：每行={left_name}/{right_name}，差值；{_n_text_legend(left_name, right_name)}',
+        f'差值={left_name}−{right_name}；pp=百分点，不是相对提升',
+        _baseline_text(payload, splits, opening),
     ]
-    lines.extend(_table_lines(data, other, left_name, right_name))
-    lines.extend(_section_lines('对前百饼图前5卡组',
-                                (data.get('popular_matchups') or {}).get('rows') or [],
-                                left_name, right_name))
-    lines.extend(_section_lines('这张卡最好打的卡组',
-                                (data.get('matchups') or {}).get('rows') or [],
-                                left_name, right_name))
-    return '\n'.join(line.rstrip() for line in lines)
+
+
+def _n_text_legend(left_name, right_name):
+    return 'n=%s/%s的样本数' % (left_name, right_name)
+
+
+def _summary_page(payload, opening):
+    """总表：综合 / 主卡局 / Side局 各三行，纵向连续比较。"""
+    splits = _splits(payload)
+    _, _, sample = _block(payload, opening, 'all')
+    lines = _head(payload, opening, splits, sample)
+    for split, heading in splits:
+        data, other, _ = _block(payload, opening, split)
+        order = data.get('order') or {}
+        other_order = other.get('order') or {}
+        lines.append('')
+        lines.append(f'【{heading}】')
+        lines.append(_row_line('总体', (data.get('matchups') or {}).get('base'), other.get('base')))
+        lines.append(_row_line('先攻', order.get('first'), other_order.get('first')))
+        lines.append(_row_line('后攻', order.get('second'), other_order.get('second')))
+    lines.append('')
+    if opening:
+        lines.append('口径：起手=起始手牌含有；后续抽到不算，也不要求发出事件')
+    else:
+        lines.append('口径：使用=发出召唤/特殊召唤/翻转召唤/发动事件，含被无效')
+    if len(splits) > 1:
+        lines.append('局次：主卡局=第1局；Side局=第2/3局；综合还含局次未知')
+    lines.append('n=胜+负；平局计入局数，但不进胜率和n')
+    return '\n'.join(lines)
+
+
+def _deck_rows(payload, opening, split):
+    data, other, _ = _block(payload, opening, split)
+    return (data.get('popular_matchups') or {}).get('rows') or [], (data.get('matchups') or {}).get('rows') or []
+
+
+def _deck_lines(rows, opening):
+    if not rows:
+        return ['—']
+    lines = []
+    for row in rows:
+        lines.append('%s：%s/%s，%s；%s%s' % (
+            row.get('deck_type') or '未识别', _percent(row), _percent(row.get('other')),
+            _pp(row, row.get('other')), _n_text(row, row.get('other')),
+            '〔小样本〕' if min(_decided(row), _decided(row.get('other'))) < SMALL_N else ''))
+    return lines
+
+
+def _decks_page(payload, opening):
+    """卡组细分：只用综合那一段（分段后多数卡不足 10 局）。"""
+    name = payload.get('name') or f"#{payload['code']}"
+    label = '起手' if opening else '使用'
+    left_name, right_name = ('起手有', '起手无') if opening else ('使用', '没使用')
+    popular, best = _deck_rows(payload, opening, 'all')
+    lines = [
+        f'{name}｜{label}·卡组细分｜仅综合',
+        f'读法：{left_name}%/{right_name}%，差值；{_n_text_legend(left_name, right_name)}',
+        'pp=百分点；任一侧n<30时标〔小样本〕',
+        '',
+        '【对前百饼图前5卡组】',
+    ]
+    lines.extend(_deck_lines(popular, opening))
+    lines.append('')
+    lines.append('【这张卡好打的卡组】')
+    lines.extend(_deck_lines(best, opening))
+    return '\n'.join(lines)
+
+
+def message(payload, *, opening=False, footer=None):
+    """总表那一页；旧档案退回原有版式。"""
+    if payload.get('schema') not in (2, SCHEMA):
+        return _legacy_message(payload, opening=opening)
+    return _summary_page(payload, opening)
 
 
 def messages(payload, *, footer=None):
-    return [message(payload), message(payload, opening=True, footer=footer)]
+    """使用·总表 / 使用·卡组 / 起手·总表 / 起手·卡组，合并成一条聊天记录。"""
+    if payload.get('schema') not in (2, SCHEMA):
+        return [message(payload), message(payload, opening=True)]
+    return [_summary_page(payload, False), _decks_page(payload, False),
+            _summary_page(payload, True), _decks_page(payload, True)]

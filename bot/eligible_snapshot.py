@@ -47,6 +47,7 @@ FILE_NAME = 'eligible-views.sqlite3'
 # 2026-11-22: 前 200 内战单独一份快照，读取端按 filters.internal_only 选择；
 # 两份文件互不覆盖，守卫/发布逻辑完全复用。
 CIVIL_FILE_NAME = 'eligible-views-civil200.sqlite3'
+RANK200_FILE_NAME = 'eligible-views-200-200.sqlite3'
 DEFAULT_SCOPE = ('100', 'all')
 
 # 资源门槛分两档：后台构建要保护整机，请求内的兜底查询只需避免明显超载。
@@ -190,6 +191,8 @@ def publish(database, payload, name=FILE_NAME):
     blobs = [('meta', json.dumps(meta, ensure_ascii=False).encode('utf8')), ('rows', rows)]
     if opponents is not None:
         blobs.append(('opponents', zlib.compress(marshal.dumps(opponents), 6)))
+    if payload.get('card_sets') is not None:
+        blobs.append(('card_sets', zlib.compress(marshal.dumps(payload['card_sets']), 6)))
     conn = sqlite3.connect(str(tmp), timeout=10.0)
     try:
         conn.execute('PRAGMA journal_mode=DELETE')
@@ -278,35 +281,40 @@ def _quality_enabled():
 def _load_from(db, now, filters, catalog=None, name=FILE_NAME):
     """返回快照内容或 None；任何不兼容都当作未命中，绝不混用两个口径。"""
     from .statistics_rank_scope import current
+    from .web_perf_metrics import add_metric
+    def reject(reason):
+        add_metric('eligible_snapshot_miss_' + reason, 1)
+        return None
     database = _database_file(db)
     if database is None:
-        return None
+        return reject('database')
     target = path(database, name)
     if not target.is_file():
-        return None
+        return reject('missing_file')
     try:
         conn = _readonly(target)
     except (sqlite3.Error, OSError):
-        return None
+        return reject('open')
     try:
         meta = _meta(conn)
         if not meta or meta.get('version') != VERSION:
-            return None
+            return reject('format')
         # marshal 的格式随解释器版本变化；Python 升级后先回原路径，等下一轮刷新重写。
         if list(meta.get('python') or ()) != list(sys.version_info[:2]):
-            return None
+            return reject('python')
         built = meta.get('built_at')
         if not isinstance(built, (int, float)):
-            return None
+            return reject('built_time')
         age = now - built
         if not 0 <= age <= MAX_AGE:
-            return None
+            return reject('age')
         scope = current()
         expected = [scope['own'], scope['opponent']] if scope else list(DEFAULT_SCOPE)
         built_scope = list(meta.get('scope') or ())
         want_internal = bool(filters.internal_only)
         built_internal = bool(meta.get('internal_only'))
         derived_internal = False
+        derived_rank = False
         if built_internal:
             # 专为内战构建的快照只有内战行：可服务内战与 100:100，不能服务 100:all。
             if expected == ['100', '100'] and built_scope in (['100', 'all'], ['100', '100']):
@@ -314,36 +322,40 @@ def _load_from(db, now, filters, catalog=None, name=FILE_NAME):
             elif want_internal and expected == built_scope:
                 pass
             else:
-                return None
+                return reject('internal_scope')
         elif expected == built_scope and not want_internal:
             pass
+        elif (built_scope == ['200', '200'] and not want_internal
+              and all(value in ('100', '200') for value in expected)):
+            derived_rank = True
         elif (built_scope == list(DEFAULT_SCOPE) and expected[0] == '100'
               and (want_internal or expected[1] == '100')):
             # 100:all 快照里同局双方都在前 100 时两行都在：
             # 内战（internal_only）与 100:100（对手也限前 100）都能按 digest 在内存里派生。
             derived_internal = True
         else:
-            return None
+            return reject('scope')
 
         if getattr(filters, 'scope', 'default') != 'default':
-            return None
+            return reject('business_scope')
         if bool(meta.get('quality_enabled')) != _quality_enabled():
-            return None
+            return reject('quality')
         anchors = _anchors(db, now)
         roster = anchors['roster']
         if bool(roster.get('available')) != bool(meta.get('roster_available')):
-            return None
+            return reject('availability')
         drift = _drift(meta, anchors, catalog)
         if drift is None:
-            return None
+            return reject('drift')
         rows = _blob(conn, 'rows')
         opponents = _blob(conn, 'opponents') if meta.get('has_opponents') else None
+        card_sets = _blob(conn, 'card_sets') if meta.get('has_card_sets') else None
     except (sqlite3.Error, ValueError, TypeError, OSError, EOFError, zlib.error):
-        return None
+        return reject('decode')
     finally:
         conn.close()
     if not isinstance(rows, list):
-        return None
+        return reject('rows')
     # 保留期在两次刷新之间会前进：按扫描时的 now 再过滤一次，语义与原 SQL 一致。
     kept = [row for row in rows
             if isinstance(row, dict) and float(row.get('expires_at') or 0.0) > now]
@@ -360,6 +372,21 @@ def _load_from(db, now, filters, catalog=None, name=FILE_NAME):
         for key in ('after_scope_and_internal_views', 'after_game_no_filter_views'):
             if isinstance(diagnostics.get(key), int):
                 diagnostics[key] = max(0, diagnostics[key] - dropped)
+    if derived_rank:
+        members = {member['player'] for member in roster['members']}
+        if expected[0] == '100':
+            kept = [row for row in kept if row['player'] in members]
+        if expected[1] == '100':
+            if not isinstance(opponents, dict):
+                return reject('opponents')
+            kept = [
+                row for row in kept
+                if len([other for other in opponents.get(row['digest'], [])
+                        if other['player'] != row['player']]) == 1
+                and all(other['player'] in members
+                        for other in opponents.get(row['digest'], [])
+                        if other['player'] != row['player'])]
+        diagnostics = {'after_game_no_filter_views': len(kept)}
     if derived_internal and kept:
         players = {}
         for row in kept:
@@ -368,14 +395,22 @@ def _load_from(db, now, filters, catalog=None, name=FILE_NAME):
         # 100:all 快照没有“内战/100:100 在 game_no 之前”的计数；只保留能确证的一项，
         # 其余诊断计数不回填，避免把 100:all 的数字冒充成派生范围的数字。
         diagnostics = {'after_game_no_filter_views': len(kept)}
-    return dict(rows=kept, meta=meta, roster=roster, opponents=opponents,
+    return dict(rows=kept, meta=meta, roster=roster, opponents=opponents, card_sets=card_sets,
                 diagnostics=diagnostics if isinstance(diagnostics, dict) else {},
                 stale=age > FRESH_AGE, age=age, built_at=float(built),
-                derived=derived_internal, drift=drift)
+                derived=derived_internal or derived_rank, drift=drift)
 
 
 def _load(db, now, filters, catalog=None):
     """内战请求先读 200 专用快照；不兼容再回退到 100:all 快照（派生逻辑不变）。"""
+    from .statistics_rank_scope import current
+    scope = current()
+    if (scope is not None and scope['own'] in ('100', '200')
+            and scope['opponent'] in ('100', '200')
+            and not bool(getattr(filters, 'internal_only', False))):
+        result = _load_from(db, now, filters, catalog, RANK200_FILE_NAME)
+        if result is not None:
+            return result
     if bool(getattr(filters, 'internal_only', False)):
         result = _load_from(db, now, filters, catalog, CIVIL_FILE_NAME)
         if result is not None:
@@ -393,6 +428,11 @@ def report_basis(db, replay_root, now, filters, catalog):
     loaded = _load(db, now, filters, catalog)
     if loaded is None:
         return None
+    from .statistics_rank_scope import current
+    scope = current()
+    if scope is not None and (scope['own'], scope['opponent']) != ('100', '100'):
+        scope['unknown'].update(loaded['meta'].get('rank_unknown', ()))
+        scope['pending'].update(loaded['meta'].get('rank_pending', ()))
     from .card_series import SEMANTICS
     basis = dict(roster=loaded['roster'],
                  classification_revision=meta_get(loaded['meta'], 'revision'),
@@ -407,11 +447,43 @@ def report_basis(db, replay_root, now, filters, catalog):
                              new_builds=loaded['drift']['new_builds'])
     if loaded.get('opponents'):
         basis['opponents'] = loaded['opponents']
+    if isinstance(loaded.get('card_sets'), dict):
+        basis['card_sets'] = loaded['card_sets']
     return basis
 
 
 def meta_get(meta, key, default=None):
     return meta.get(key, default) if isinstance(meta, dict) else default
+
+
+def _card_sets(db, rows):
+    """Copy existing compact card facts for the retained views and builds."""
+    keys = {(row['digest'], row['player']) for row in rows}
+    digests = list({digest for digest, _ in keys})
+    builds = list({row['build'] for row in rows})
+    views = {}
+    cards = {}
+    try:
+        for start in range(0, len(digests), 400):
+            chunk = digests[start:start + 400]
+            marks = ','.join('?' for _ in chunk)
+            for digest, player, data in db.execute(
+                    'SELECT digest,player,data FROM stat_view_card_sets '
+                    'WHERE digest IN (' + marks + ')', chunk):
+                if (digest, player) in keys and data:
+                    views[digest, player] = bytes(data)
+        for start in range(0, len(builds), 400):
+            chunk = builds[start:start + 400]
+            marks = ','.join('?' for _ in chunk)
+            for build, data in db.execute(
+                    'SELECT build,data FROM stat_build_card_sets '
+                    'WHERE build IN (' + marks + ')', chunk):
+                cards[build] = bytes(data)
+    except sqlite3.OperationalError as exc:
+        if 'no such table' in str(exc):
+            return None
+        raise
+    return dict(views=views, builds=cards)
 
 
 def build(db, replay_root, now, scope=DEFAULT_SCOPE, internal_only=False):
@@ -421,16 +493,35 @@ def build(db, replay_root, now, scope=DEFAULT_SCOPE, internal_only=False):
     from .top100 import eligible_views
 
     started = time.monotonic()
-    with population_scope(scope[0], scope[1]):
-        from .card_series import reference
+    with population_scope(scope[0], scope[1]) as ranks:
+        from .card_series import reference, annotate
         catalog = reference(db)
         basis = eligible_views(db, replay_root, now, internal_only, 'default', catalog,
-                               annotate_series=True, with_diagnostics=False)
+                               annotate_series=False, with_diagnostics=False)
         rows = basis['views']
+        # Resolve eligibility first, then annotate only retained builds. Match
+        # inheritance can change classification_source, so series annotation
+        # must still receive the observed build's original source and status.
+        builds = list({row['build'] for row in rows})
+        original = {}
+        for start in range(0, len(builds), 400):
+            chunk = builds[start:start + 400]
+            marks = ','.join('?' for _ in chunk)
+            original.update((build, (source, status)) for build, source, status in db.execute(
+                'SELECT fingerprint,classification_source,series_status FROM stat_builds '
+                'WHERE fingerprint IN (' + marks + ')', chunk))
+        annotations = [
+            dict(row, classification_source=original[row['build']][0],
+                 series_status=original[row['build']][1]) for row in rows]
+        annotate(db, annotations, catalog)
+        for row, annotation in zip(rows, annotations):
+            for key in ('series', 'series_status', 'series_origin', 'series_membership'):
+                row[key] = annotation[key]
     roster, revision = _live_state(db, now)
     anchors = _anchors(db, now)
     diagnostics = dict(basis.get('diagnostics') or {})
     opponents = _opponents(db, rows, catalog)
+    card_sets = _card_sets(db, rows) if scope == ('200', '200') and not internal_only else None
     meta = dict(built_at=float(now), scope=[scope[0], scope[1]],
                 internal_only=bool(internal_only), revision=revision,
                 builds_rowid=anchors['builds_rowid'], exclusions=anchors['exclusions'],
@@ -442,8 +533,10 @@ def build(db, replay_root, now, scope=DEFAULT_SCOPE, internal_only=False):
                 views=len(rows),
                 build_seconds=round(time.monotonic() - started, 2),
                 source_max_recorded=max((row.get('recorded_at') or 0.0) for row in rows) if rows else None,
+                rank_unknown=sorted(ranks['unknown']), rank_pending=sorted(ranks['pending']),
+                has_card_sets=card_sets is not None,
                 has_opponents=bool(opponents))
-    return dict(meta=meta, rows=rows, opponents=opponents)
+    return dict(meta=meta, rows=rows, opponents=opponents, card_sets=card_sets)
 
 
 def _opponents(db, rows, catalog):

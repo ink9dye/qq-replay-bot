@@ -1,4 +1,5 @@
 """同一HTTP服务上的本机私有统计入口，独立于QQ分享链接权限。"""
+import gzip
 import hashlib
 import hmac
 import json
@@ -36,7 +37,6 @@ COOKIE='qqstats_owner'
 SESSION_SECONDS=5*3600
 QUERY_WAIT_SECONDS=8.0
 # 玩家构筑冷启动在请求线程里算，单次 1–5 秒；串行等待上限 30 秒。
-BUILD_WAIT_SECONDS=30.0
 QUERY_CACHE_MAX_BYTES = 8 * 1024 * 1024
 CARD_SAMPLES_LIMIT = 200
 CARD_METRICS_CACHE_SECONDS = 600.0
@@ -76,7 +76,7 @@ def matrix_precomputed_scope(args):
 
 
 def card_report_precomputed_scope(args):
-    """页面默认参数才吃预计算；任何筛选/自定义/分组请求都走实时计算。"""
+    """匹配预计算的原有视图和页面默认的双方前 200、最少 10 小局视图。"""
     for key in ('code', 'exclude', 'combo', 'deck', 'opponent', 'series', 'opponent_series'):
         if args.get(key):
             return None
@@ -85,7 +85,10 @@ def card_report_precomputed_scope(args):
     scope = (args.get('self_range', ['100'])[0], args.get('opponent_range', ['all'])[0])
     if scope not in CARD_REPORT_PRECOMPUTED_SCOPES:
         return None
-    defaults = dict(metric='opening', threshold='1', min='0', sort='rate',
+    min_games = args.get('min', ['0'])[0]
+    if min_games != '0' and (scope != ('200', '200') or min_games != '10'):
+        return None
+    defaults = dict(metric='opening', threshold='1', sort='rate',
                     partition='auto', limit='500', seat='all', internal='0', deck_match='contains',
                     deck_no60='0', opponent_no60='0')
     for key, expected in defaults.items():
@@ -115,7 +118,7 @@ def _trim_heap():
 CACHED_API_PATHS=frozenset('/statistics/api/'+name for name in (
     'recordings','deck-naming/groups','card-table','cards-extra','card-combo',
     'card-report','roster','build','matrix','side-analysis','side-recent',
-    'query-side-plan','query-card/usage','query-card/flow','query-card/winrate'))
+    'query-side-plan','player-search','query-card/usage','query-card/flow','query-card/winrate'))
 
 
 def owner_secret(path):
@@ -146,6 +149,8 @@ class StatisticsPortal:
         # 玩家构筑（/statistics/api/build 与构筑页）单独一把闸：冷算 1–5 秒，
         # 不能排进 single worker（那边等 4 秒拿不到就回 query_busy，安卓端首次查人必 503）。
         self._build_lock=ObservedQueryLock()
+        self._side_recent_lock=ObservedQueryLock()
+        self._player_search_lock=ObservedQueryLock()
         self._refresh=None
         if background:
             from .statistics_refresh import QueryRefresh
@@ -236,13 +241,16 @@ class StatisticsPortal:
         if parts==['statistics','api','devices']:
             dashboard=getattr(self,'device_dashboard',None)
             if dashboard is None:return self._reply(503,'设备看板尚未配置。')
+            from .web_perf_metrics import measure
             args=parse_qs(parsed.query)
             if 'before_id' in args:
                 try:result=dashboard.recording_history(int(args['before_id'][0]))
                 except (ValueError,TypeError):return self._reply(400,'录像游标无效。')
                 except (OSError,sqlite3.Error):return self._reply(503,'录像读取失败，请重试。')
+            else:
+                result=dashboard.snapshot()
+            with measure('devices_serialization_ms'):
                 return self._reply(200,json.dumps(result,ensure_ascii=False),'application/json; charset=utf-8')
-            return self._reply(200,json.dumps(dashboard.snapshot(),ensure_ascii=False),'application/json; charset=utf-8')
         if parts==['statistics']:
             return self._reply(200,Path(__file__).with_name('statistics_portal.html').read_text(encoding='utf8'),'text/html; charset=utf-8')
         if parts==['statistics','build']:
@@ -637,7 +645,7 @@ class StatisticsPortal:
             precomputed=self._precomputed_matrix(args)
             if precomputed is not None:
                 return precomputed
-            return self._cached_query_reply(('matrix',parsed.query),lambda db:scoped_query(ranges,lambda:matrix(db,self.replay_root,float(self.clock()),row,column,None if order=='all' else order=='first',args.get('internal',['0'])[0]=='1')),ttl=30.0)
+            return self._cached_query_reply(('matrix',parsed.query),lambda db:scoped_query(ranges,lambda:matrix(db,self.replay_root,float(self.clock()),row,column,None if order=='all' else order=='first',args.get('internal',['0'])[0]=='1',include_samples=args.get('samples',['1'])[0]!='0')),ttl=30.0)
         if parts==['statistics','api','matrix-cell']:
             from .statistics_matrix_cell import query as matrix_cell
             from .statistics_rank_scope import parse_ranges,scoped_query
@@ -652,8 +660,25 @@ class StatisticsPortal:
             from .web_perf_metrics import acquire_query_lock
             if not acquire_query_lock(self._cell_lock,timeout=QUERY_WAIT_SECONDS,task='/statistics/api/matrix-cell'):
                 return self._query_busy_reply()
+            def load_cell(db):
+                cached_scope = None
+
+                def compute():
+                    nonlocal cached_scope
+                    payload = matrix_cell(
+                        db, self.replay_root, float(self.clock()), row, column,
+                        None if order == 'all' else order == 'first', args.get('internal', ['0'])[0] == '1',
+                        threshold=args.get('threshold', ['10'])[0], data_dir=self.database.parent, ranges=ranges)
+                    cached_scope = payload.get('rank_scope')
+                    return payload
+
+                payload = scoped_query(ranges, compute)
+                if cached_scope is not None:
+                    payload['rank_scope'] = cached_scope
+                return payload
+
             try:
-                return self._query_reply(lambda db:scoped_query(ranges,lambda:matrix_cell(db,self.replay_root,float(self.clock()),row,column,None if order=='all' else order=='first',args.get('internal',['0'])[0]=='1',threshold=args.get('threshold',['10'])[0])))
+                return self._query_reply(load_cell)
             except ValueError as exc:
                 return self._reply(400,json.dumps({'error':str(exc)},ensure_ascii=False),'application/json; charset=utf-8')
             finally:
@@ -725,7 +750,7 @@ class StatisticsPortal:
                 return self._reply(400,json.dumps({'error':str(exc)},ensure_ascii=False),'application/json; charset=utf-8')
         if parts==['statistics','api','side-recent']:
             # 换备：当前构筑按对手场次取前 N，每个对手最近 M 场，先/后攻分列。
-            from .statistics_side_recent import query as side_recent
+            from .statistics_side_recent import MIN_SIDE_GAMES, OPPONENT_RANK_LIMIT
             args=parse_qs(parsed.query,keep_blank_values=True)
             player=(args.get('player',[''])[0] or '').strip()
             digest=(args.get('digest',[''])[0] or '').strip()
@@ -739,24 +764,10 @@ class StatisticsPortal:
                 return self._reply(400,json.dumps({'error':'来源编号无效。'},ensure_ascii=False),'application/json; charset=utf-8')
             if not 1<=top<=12 or not 1<=recent<=10:
                 return self._reply(400,json.dumps({'error':'换备范围无效。'},ensure_ascii=False),'application/json; charset=utf-8')
-            def side_recent_run(db):
-                result=side_recent(db,self.replay_root,float(self.clock()),player,
-                                   digest=digest or None,top=top,recent=recent)
-                if result is None:return None
-                from .statistics_card_names import index as name_index
-                names=name_index(self.database.parent)
-                def decorate(cards):
-                    for card in cards:
-                        info=names.get(str(card['code']))
-                        card['name']=card_name(info) if info else ('#%d' % int(card['code']))
-                for opponent in result.get('opponents') or []:
-                    for seat in ('first','second'):
-                        decorate(opponent[seat]['added']);decorate(opponent[seat]['removed'])
-                    for session in opponent.get('sessions') or []:
-                        decorate(session['added']);decorate(session['removed'])
-                return result
             try:
-                return self._cached_query_reply(('side-recent',parsed.query),side_recent_run,ttl=30.0)
+                options = dict(digest=digest, top=top, recent=recent,
+                               min_side_games=MIN_SIDE_GAMES, opponent_range=OPPONENT_RANK_LIMIT)
+                return self._side_plan_reply(player, options, lock_task='side-recent')
             except ValueError as exc:
                 return self._reply(400,json.dumps({'error':str(exc)},ensure_ascii=False),'application/json; charset=utf-8')
         if parts==['statistics','api','sample'] or len(parts)==3 and parts[:2]==['statistics','sample']:
@@ -856,11 +867,19 @@ class StatisticsPortal:
             except (sqlite3.Error,OSError):return self._reply(503,'统计暂时不可用，请稍后刷新。')
         if parts==['statistics','api','player-search']:
             from .statistics_dashboard import search_players
+            from .web_perf_metrics import acquire_query_lock, measure
             text=parse_qs(parsed.query).get('q',[''])[0].strip()
             if not text or len(text)>128:return self._reply(400,'请输入玩家名称。')
-            return self._query_reply(lambda db:search_players(db,self.replay_root,float(self.clock()),text))
+            if not acquire_query_lock(self._player_search_lock,timeout=QUERY_WAIT_SECONDS,task='player-search'):
+                return self._query_busy_reply()
+            try:
+                with measure('player_search_ms'):
+                    return self._query_reply(lambda db:search_players(db,self.replay_root,float(self.clock()),text))
+            finally:
+                self._player_search_lock.release()
         if parts in (['statistics','api','roster'],['statistics','api','build']):
-            from .statistics_dashboard import query
+            from .query_precompute import collect_build, latest_replay_at as build_version
+            from .web_perf_metrics import acquire_query_lock, measure
             args=parse_qs(parsed.query)
             player=args.get('player',[None])[0] if parts[-1]=='build' else None
             if parts[-1]=='build' and (not player or len(player)>128):return self._reply(400,'需要玩家名称。')
@@ -873,24 +892,30 @@ class StatisticsPortal:
             # 4 秒等待必然超时并回 query_busy，安卓端“查用户构筑”就会看到 503。
             # 这里在请求线程里算一次（约 1–5 秒），算完写 query-cache/build，
             # 之后同一玩家（含网页构筑页）直接读缓存；仍失败才回 503。
-            if not self._build_lock.acquire(timeout=BUILD_WAIT_SECONDS):
+            if not acquire_query_lock(self._build_lock, timeout=QUERY_WAIT_SECONDS, task='build'):
                 return self._query_busy_reply()
             try:
                 precomputed=self._precomputed_build(player)
                 if precomputed is not None:
                     return precomputed
+                latest_replay_at = None
+                snapshot_started_at = time.time()
                 def build_with_names(db):
-                    result=query(db,self.replay_root,float(self.clock()),player)
-                    if result and player:
-                        from .statistics_card_names import index
-                        names=index(self.database.parent)
-                        for card in result.get('cards',[]):
-                            info=names.get(str(card['code']),{})
-                            card['name']=card_name(info) if info else '卡名暂缺'
+                    nonlocal latest_replay_at
+                    result=collect_build(db,self.database.parent,self.replay_root,float(self.clock()),player)
+                    if result:
+                        # Read the freshness marker in the same transaction as the
+                        # data. A replay added during this request must invalidate it.
+                        with measure('build_cache_version_ms'):
+                            try:
+                                latest_replay_at = build_version(db, player)
+                            except (OSError, ValueError, TypeError, sqlite3.Error):
+                                pass
                     return result
                 reply=self._query_reply(build_with_names)
-                if reply[0]==200:
-                    self._store_build_cache(player, reply[2])
+                if reply[0] == 200 and latest_replay_at is not None:
+                    with measure('build_cache_write_ms'):
+                        self._store_build_cache(player, reply[2], latest_replay_at, snapshot_started_at)
                 return reply
             finally:
                 self._build_lock.release()
@@ -939,7 +964,8 @@ class StatisticsPortal:
         if scope is None:
             return None
         try:
-            path = self.database.parent / 'cache' / ('card-report-%s-%s.json' % scope)
+            suffix = '-min10' if args.get('min', ['0'])[0] == '10' else ''
+            path = self.database.parent / 'cache' / ('card-report-%s-%s' % scope + suffix + '.json')
             item = json.loads(path.read_text(encoding='utf8'))
             saved = float(item['saved'])
             if not 0.0 <= float(self.clock()) - saved <= PRECOMPUTED_CARD_REPORT_SECONDS:
@@ -957,7 +983,10 @@ class StatisticsPortal:
 
     def _precomputed_matrix(self, args):
         """Serve the default matrix view (200/200, first=all) built out of process."""
-        scope = matrix_precomputed_scope(args)
+        validation_args = dict(args, first=['all'], samples=['0'])
+        validation_args.pop('row', None)
+        validation_args.pop('column', None)
+        scope = matrix_precomputed_scope(validation_args)
         if scope is None:
             return None
         try:
@@ -971,6 +1000,18 @@ class StatisticsPortal:
             body = str(item['body'])
             if not body or len(body) > 8 * 1024 * 1024:
                 return None
+            if matrix_precomputed_scope(args) is None:
+                from .statistics_matrix import filter_snapshot
+                order = args.get('first', ['all'])[0]
+                result = filter_snapshot(
+                    path, json.loads(body),
+                    [json.loads(v) for v in args.get('row', [])],
+                    [json.loads(v) for v in args.get('column', [])],
+                    None if order == 'all' else order == 'first',
+                    args.get('samples', ['1'])[0] != '0')
+                if result is None:
+                    return None
+                body = json.dumps(result, ensure_ascii=False)
             return self._reply(200, body, 'application/json; charset=utf-8',
                                {'X-Statistics-State': 'precomputed',
                                 'X-Statistics-Saved-At': str(int(saved))})
@@ -980,17 +1021,19 @@ class StatisticsPortal:
     def _precomputed_build(self, player):
         """Serve the build detail precomputed by tools/precompute_query_cache.py."""
         try:
-            from .query_precompute import read_precomputed, cache_path, MISS
-            latest = 0.0
-            with closing(open_readonly(self.database, timeout=2)) as db:
-                row = db.execute('SELECT MAX(recorded_at) FROM replays WHERE focus_player=?',
-                                 (player,)).fetchone()
-                if row and row[0] is not None:
-                    latest = float(row[0])
-            payload = read_precomputed(self.database.parent, player, latest)
-            if payload is MISS or not isinstance(payload, dict):
+            from .web_perf_metrics import measure
+            from .query_precompute import read_build, cache_path, latest_replay_at, MISS
+            path = cache_path(self.database.parent, player)
+            if not path.is_file():
                 return None
-            saved = cache_path(self.database.parent, player).stat().st_mtime
+            with measure('build_cache_version_ms'):
+                with closing(open_readonly(self.database, timeout=2)) as db:
+                    db.execute('BEGIN')
+                    latest = latest_replay_at(db, player)
+                    payload = read_build(db, self.database.parent, player, latest, self.clock())
+                    if payload is MISS:
+                        return None
+            saved = path.stat().st_mtime
             return self._reply(200, json.dumps(payload, ensure_ascii=False),
                                'application/json; charset=utf-8',
                                {'X-Statistics-State': 'precomputed',
@@ -998,25 +1041,15 @@ class StatisticsPortal:
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
             return None
 
-    def _latest_replay_at(self, player):
-        """该玩家最新一条录像时间；写入构筑缓存时用于“有新录像就失效”。"""
-        try:
-            with closing(open_readonly(self.database, timeout=2)) as db:
-                row = db.execute('SELECT MAX(recorded_at) FROM replays WHERE focus_player=?',
-                                 (player,)).fetchone()
-            return float(row[0]) if row and row[0] is not None else 0.0
-        except (OSError, ValueError, TypeError, sqlite3.Error):
-            return 0.0
-
-    def _store_build_cache(self, player, body):
+    def _store_build_cache(self, player, body, latest_replay_at, snapshot_started_at):
         """首次查询成功后落盘，格式与 tools/precompute_query_cache.py 一致。"""
         try:
             from .query_precompute import write_precomputed
             payload = json.loads(body)
             if not isinstance(payload, dict):
                 return
-            write_precomputed(self.database.parent, player, payload,
-                              self._latest_replay_at(player), ttl_seconds=86400)
+            write_precomputed(self.database.parent, player, payload, latest_replay_at,
+                              ttl_seconds=86400, snapshot_started_at=snapshot_started_at)
         except (OSError, ValueError, TypeError):
             pass
 
@@ -1056,7 +1089,7 @@ class StatisticsPortal:
             return self._refresh.get(key,compute,lambda:snapshot_version(self.database),ttl,background=background,wait=wait)
         return self._cached_query_reply_sync(key,callback,ttl,stamp_seconds,force)
 
-    def _cached_query_reply_sync(self,key,callback,ttl=10.0,stamp_seconds=30,force=False):
+    def _cached_query_reply_sync(self,key,callback,ttl=10.0,stamp_seconds=30,force=False,*,lock_task=None):
         card_summary=bool(key and key[0]=='card-report')
         # Summary validity includes WAL, evidence and naming versions. The old
         # process-local cache only checked a coarse database mtime bucket.
@@ -1068,8 +1101,8 @@ class StatisticsPortal:
             except OSError:hit=None
             if hit is not None:return hit
         from .web_perf_metrics import acquire_query_lock
-        gate=self._query_compute_lock
-        if not acquire_query_lock(gate,timeout=QUERY_WAIT_SECONDS,task=key[0] if key else 'other'):
+        gate=self._side_recent_lock if key and key[0] in ('query-side-plan','side-recent') else self._query_compute_lock
+        if not acquire_query_lock(gate,timeout=QUERY_WAIT_SECONDS,task=lock_task or (key[0] if key else 'other')):
             # The owner may have finished just as our wait expired.
             hit=None if force or card_summary else self._query_cache_hit(key,ttl,stamp_seconds)
             if card_summary and not force:
@@ -1177,6 +1210,31 @@ class StatisticsPortal:
             code='query_busy',retry_after=3),ensure_ascii=False),
             'application/json; charset=utf-8',extra={'Retry-After':'3'})
 
+    def _side_plan_reply(self, player, options, *, lock_task):
+        """Share normalized side results between the web page and query API."""
+        def compute(db):
+            from .statistics_side_recent import query
+            now = float(self.clock())
+            result = query(db, self.replay_root, now, player,
+                           **dict(options, digest=options['digest'] or None,
+                                  opponent_range=options['opponent_range'] or None))
+            if result is None:
+                return None
+            from .statistics_card_names import index
+            names = index(self.database.parent)
+            for opponent in result.get('opponents') or []:
+                for section in (opponent['first'], opponent['second'], *(opponent.get('sessions') or [])):
+                    for direction in ('added', 'removed'):
+                        for card in section[direction]:
+                            info = names.get(str(card['code']))
+                            card['name'] = card_name(info) if info else '#%d' % int(card['code'])
+            if result.get('generated_at') is None:
+                result['generated_at'] = now
+            return result
+
+        key = ('query-side-plan', player, tuple(sorted(options.items())))
+        return self._cached_query_reply_sync(key, compute, ttl=30.0, lock_task=lock_task)
+
     def _query_extension_reply(self, parsed):
         """Owner-authenticated, loopback-only adapters for the query API."""
         from .query_core import query_options, query_player, QueryRequestError
@@ -1191,34 +1249,10 @@ class StatisticsPortal:
                 from urllib.parse import urlencode
                 options = query_options(urlencode(remaining, doseq=True), 'side-plan')
 
-                def compute_side(db):
-                    from .statistics_side_recent import query
-                    result = query(db, self.replay_root, float(self.clock()), player,
-                                   **dict(options, digest=options['digest'] or None,
-                                          opponent_range=options['opponent_range'] or None))
-                    if result is None:
-                        raise QueryRequestError('no_build', 404)
-                    from .statistics_card_names import index
-                    names = index(self.database.parent)
-                    def decorate(cards):
-                        for item in cards:
-                            info = names.get(str(item['code']))
-                            item['name'] = card_name(info) if info else '#%d' % item['code']
-                    for opponent in result.get('opponents', []):
-                        for seat in ('first', 'second'):
-                            for direction in ('added', 'removed'):
-                                decorate(opponent[seat][direction])
-                        for session in opponent.get('sessions', []):
-                            for direction in ('added', 'removed'):
-                                decorate(session[direction])
-                    # Preserve the source snapshot time, including cached build detail.
-                    if result.get('generated_at') is None:
-                        result['generated_at'] = float(self.clock())
-                    return result
-
-                return self._cached_query_reply_sync(
-                    ('query-side-plan', player, tuple(sorted(options.items()))),
-                    compute_side, ttl=30.0)
+                reply = self._side_plan_reply(player, options, lock_task='query-side-plan')
+                if reply[0] == 200 and reply[2] == b'null':
+                    raise QueryRequestError('no_build', 404)
+                return reply
             kind = path.rsplit('/', 1)[-1]
             if path != '/statistics/api/query-card/' + kind or kind not in ('usage', 'flow', 'winrate'):
                 return self._reply(404, '{}', 'application/json')
@@ -1237,16 +1271,29 @@ class StatisticsPortal:
                 now = float(self.clock())
                 if kind == 'usage':
                     from .card_usage_pie import collect
-                    result = collect(self.database, self.database.parent, now, code=code)
+                    inputs, data_at = self._card_snapshot_inputs(code, db)
+                    if inputs is not None:
+                        result = collect(self.database, self.database.parent, now, code=code,
+                                         load_inputs=lambda value=inputs: value)
+                    else:
+                        result = collect(self.database, self.database.parent, now, code=code)
+                        data_at = now
                     records = result['records']
                     result = dict(result, records=records[:options['limit']],
                                   records_total=len(records), limit=options['limit'],
-                                  truncated=len(records) > options['limit'], generated_at=now)
+                                  truncated=len(records) > options['limit'],
+                                  generated_at=data_at if data_at is not None else now)
                 elif kind == 'flow':
                     from .card_flow import collect_flow
                     import copy
-                    result = copy.deepcopy(collect_flow(
-                        self.database, self.database.parent, now, code=code))
+                    inputs, data_at = self._card_snapshot_inputs(code, db)
+                    if inputs is not None:
+                        raw = collect_flow(self.database, self.database.parent, now, code=code,
+                                           load_inputs=lambda value=inputs: value)
+                    else:
+                        raw = collect_flow(self.database, self.database.parent, now, code=code)
+                        data_at = now
+                    result = copy.deepcopy(raw)
                     result.pop('records', None)
                     result.pop('shown', None)
                     for item in result['items']:
@@ -1257,16 +1304,22 @@ class StatisticsPortal:
                         for partition in ('main', 'side', 'total'):
                             if not item[partition]['known']:
                                 item[partition]['rate'] = None
-                    result['generated_at'] = now
+                    result['generated_at'] = data_at if data_at is not None else now
                 else:
                     from .card_winrate import collect
-                    result = collect(self.database, self.replay_root, now,
-                                     code=code, limit=options['limit'])
+                    profile = self._query_winrate_profile(code, now, options['limit'])
+                    if profile is not None:
+                        result = profile
+                    else:
+                        result = collect(self.database, self.replay_root, now,
+                                         code=code, limit=options['limit'])
                 return dict(result, requested_code=code)
 
-            return self._cached_query_reply_sync(
-                ('query-card', kind, code, tuple(sorted(options.items()))),
-                compute_card, ttl=300.0)
+            key = ('query-card', kind, code, tuple(sorted(options.items())))
+            fast = self._query_card_fast_reply(key, code, kind, options)
+            if fast is not None:
+                return fast
+            return self._cached_query_reply_sync(key, compute_card, ttl=300.0)
         except QueryRequestError as exc:
             return self._reply(exc.status, json.dumps(dict(error=exc.error)),
                                'application/json; charset=utf-8')
@@ -1275,6 +1328,109 @@ class StatisticsPortal:
                 raise
             return self._reply(404, json.dumps(dict(error='card_not_found')),
                                'application/json; charset=utf-8')
+
+    def _card_snapshot_inputs(self, code, db):
+        """读 QQ 前百人口快照底座供 query-card 复用；不可用返回 (None, None)。
+
+        返回 (inputs, data_at)：inputs 喂给 collect/collect_flow 的 load_inputs，
+        data_at 是快照 built_at（响应 generated_at 用数据时间）。快照不可用、
+        卡号身份与快照 canonical 不一致时回实时路径；卡库无此卡仍抛
+        KeyError('card_not_found') 保持 404 语义。
+        """
+        try:
+            from . import qq_card_cache
+            from .card_usage_pie import resolve_code
+        except Exception:
+            return None, None
+        try:
+            canonical, _name = resolve_code(Path(self.database).parent, code, db)
+            meta = qq_card_cache.load_snapshot(self.database, float(self.clock()))
+        except (KeyError, ValueError):
+            raise
+        except Exception:
+            return None, None
+        if meta is None:
+            return None, None
+        try:
+            inputs = qq_card_cache.inputs_for(self.database, self.database.parent,
+                                              float(self.clock()), code=code)
+        except Exception:
+            return None, None
+        if inputs is None or int(inputs[0]) != int(canonical):
+            return None, None
+        built = meta.get('built_at')
+        return inputs, (float(built) if isinstance(built, (int, float)) else None)
+
+    def _query_winrate_profile(self, code, now, limit=20):
+        """与其他入口共用同一份档案读取（qq_card_cache.winrate_get）；缺失/过期/旧 schema 返回 None。"""
+        from .qq_card_cache import winrate_get
+        payload, _code = winrate_get(self.database, Path(self.database).parent, now,
+                                     code=code, limit=limit, payload_key='payload20')
+        return payload
+
+    def _query_card_fast_reply(self, key, code, kind, options):
+        """query-card 免锁快路径：快照/档案命中时不经全局查询锁直接服务。
+
+        只读快照/档案 + 内存计算，不参与重查询串行排队（2026-11-24 下午事故：
+        安卓请求即使命中缓存也要排队等 8 秒锁，被长计算全灭）。未命中返回 None，
+        由原路径（全局锁 + 实时回退）处理；结果照常写入 300s 进程内缓存。
+        """
+        hit = self._query_cache_hit(key, 300.0, 30)
+        if hit is not None:
+            return hit
+        import copy as _copy
+        now = float(self.clock())
+        try:
+            if kind in ('usage', 'flow'):
+                with closing(open_readonly(self.database, timeout=3)) as db:
+                    inputs, data_at = self._card_snapshot_inputs(code, db)
+                if inputs is None:
+                    return None
+                if kind == 'usage':
+                    from .card_usage_pie import collect
+                    result = collect(self.database, self.database.parent, now, code=code,
+                                     load_inputs=lambda value=inputs: value)
+                    records = result['records']
+                    result = dict(result, records=records[:options['limit']],
+                                  records_total=len(records), limit=options['limit'],
+                                  truncated=len(records) > options['limit'],
+                                  generated_at=data_at if data_at is not None else now)
+                else:
+                    from .card_flow import collect_flow
+                    result = _copy.deepcopy(collect_flow(
+                        self.database, self.database.parent, now, code=code,
+                        load_inputs=lambda value=inputs: value))
+                    result.pop('records', None)
+                    result.pop('shown', None)
+                    for item in result['items']:
+                        for partition in ('main', 'side', 'total'):
+                            if not item[partition]['known']:
+                                item[partition]['rate'] = None
+                    for item in result['small_groups']:
+                        for partition in ('main', 'side', 'total'):
+                            if not item[partition]['known']:
+                                item[partition]['rate'] = None
+                    result['generated_at'] = data_at if data_at is not None else now
+            else:
+                profile = self._query_winrate_profile(code, now, options['limit'])
+                if profile is None:
+                    return None
+                result = profile
+            result = dict(result, requested_code=code)
+        except (KeyError, ValueError):
+            raise
+        except Exception:
+            return None
+        body = json.dumps(result, ensure_ascii=False)
+        reply = self._reply(200, body, 'application/json; charset=utf-8')
+        if len(reply[2]) <= QUERY_CACHE_MAX_BYTES:
+            with self._query_cache_lock:
+                self._query_cache[key] = (0, time.monotonic(), reply)
+                while (len(self._query_cache) > 32 or
+                       sum(len(entry[2][2]) for entry in self._query_cache.values()) > QUERY_CACHE_MAX_BYTES):
+                    oldest = min(self._query_cache, key=lambda k: self._query_cache[k][1])
+                    self._query_cache.pop(oldest, None)
+        return reply
 
     def _query_cache_hit(self,key,ttl,stamp_seconds):
         try:
@@ -1287,6 +1443,12 @@ class StatisticsPortal:
         return None
 
     def _query_cache_stamp(self,key,stamp_seconds):
+        if key and key[0] == 'query-card':
+            # 2026-11-24：采集进程持续写库，按 DB mtime 30s 粒度判失效会让安卓 query-card
+            # 缓存几乎永远不命中（每次查询全量重算并排队持全局锁，8s 等锁超时即 503）。
+            # query-card 改按设计 TTL（300s）纯时间失效，响应自带 generated_at 数据时间；
+            # 口径与取源不变，仅放宽复用窗口（维护者 2026-11-24 同意）。
+            return 0
         if key and key[0] in ('roster','matrix'):
             from .statistics_roster_version import snapshot_version
             return snapshot_version(self.database)
@@ -1334,11 +1496,31 @@ class StatisticsPortal:
         return result
 
     def _query_reply(self,callback):
+        from .statistics_refresh import QUERY_DEADLINE, QueryTimeout
+        deadline = QUERY_DEADLINE.get()
+        timer = None
         try:
             with closing(open_readonly(self.database, timeout=3)) as db:
-                db.row_factory=sqlite3.Row;db.execute('BEGIN');result=callback(db)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise QueryTimeout('compute_timeout')
+                    db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 10000)
+                    timer = threading.Timer(remaining, db.interrupt)
+                    timer.daemon = True
+                    timer.start()
+                try:
+                    db.row_factory=sqlite3.Row;db.execute('BEGIN');result=callback(db)
+                finally:
+                    if timer is not None:
+                        timer.cancel()
+                        timer.join()
+                        db.set_progress_handler(None, 0)
             return self._reply(200,json.dumps(result,ensure_ascii=False),'application/json; charset=utf-8')
-        except (sqlite3.Error,OSError):return self._reply(503,'统计暂时不可用，请稍后刷新。')
+        except (sqlite3.Error,OSError):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise QueryTimeout('compute_timeout')
+            return self._reply(503,'统计暂时不可用，请稍后刷新。')
 
     def post(self,path,headers,client,body):
         # 网页默认仍只提供查询与下载；唯一例外是本机 owner 的“卡组命名/组合编辑”后台。

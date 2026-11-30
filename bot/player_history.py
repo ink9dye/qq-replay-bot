@@ -8,12 +8,15 @@ import math
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .card_search import CardReply
+from .qq_diagnostics import phase, _phase_record
 
 CST = timezone(timedelta(hours=8))
 API = 'https://sapi.moecube.com:444/ygopro/arena/'
@@ -73,58 +76,79 @@ def _cjk_font():
     return FontProperties(fname=str(font_path)) if font_path else FontProperties()
 
 
+@contextmanager
+def _plot_slot():
+    with phase('history_plot_wait'):
+        _PLOT_LOCK.acquire()
+    try:
+        with phase('history_plot_hold'):
+            yield
+    finally:
+        _PLOT_LOCK.release()
+
+
 def _figure_png(fig, facecolor='white'):
     output = io.BytesIO()
-    fig.savefig(output, format='png', facecolor=facecolor)
+    with phase('history_image_encode'):
+        fig.savefig(output, format='png', facecolor=facecolor)
     return output.getvalue()
+
+
+def _base64_png(png):
+    with phase('history_base_encode'):
+        return base64.b64encode(png).decode('ascii')
 
 
 def chart_png(player, stats, now):
     # Agg无需桌面窗口；Figure对象与全局绘图锁保证并发QQ查询安全。
-    with _PLOT_LOCK:
-        from matplotlib.figure import Figure
-        from matplotlib.backends.backend_agg import FigureCanvasAgg
-        font = _cjk_font()
-        fig = Figure(figsize=(10, 5), dpi=100, facecolor='white')
-        FigureCanvasAgg(fig)
-        ax = fig.add_subplot(111)
-        points = stats['points'][1:]          # 第1局赛前不算一局，从第1局结算后开始画
-        xs = list(range(1, len(points) + 1))
-        ax.plot(xs, points, color='blue', marker='o', markersize=4, linewidth=1.2)
-        ax.set_title(f'{player} 积分走势', fontproperties=font, fontsize=13)
-        ax.set_xlabel('局数', fontproperties=font)
-        ax.set_ylabel('积分', fontproperties=font)
-        if points:
-            ax.set_xlim(0.5, len(points) + 0.5)   # 与参考图一致：横轴从第1局开始
-        ax.grid(True)
-        fig.subplots_adjust(left=.09, right=.97, top=.92, bottom=.13)
+    with _plot_slot():
+        with phase('history_plot_load'):
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+            font = _cjk_font()
+        with phase('history_plot_draw'):
+            fig = Figure(figsize=(10, 5), dpi=100, facecolor='white')
+            FigureCanvasAgg(fig)
+            ax = fig.add_subplot(111)
+            points = stats['points'][1:]          # 第1局赛前不算一局，从第1局结算后开始画
+            xs = list(range(1, len(points) + 1))
+            ax.plot(xs, points, color='blue', marker='o', markersize=4, linewidth=1.2)
+            ax.set_title(f'{player} 积分走势', fontproperties=font, fontsize=13)
+            ax.set_xlabel('局数', fontproperties=font)
+            ax.set_ylabel('积分', fontproperties=font)
+            if points:
+                ax.set_xlim(0.5, len(points) + 0.5)   # 与参考图一致：横轴从第1局开始
+            ax.grid(True)
+            fig.subplots_adjust(left=.09, right=.97, top=.92, bottom=.13)
         return _figure_png(fig)
 
 
 def monthly_chart_png(player, stats, now):
     """当月积分走势：0 为当月首场赛前积分，之后每点为一局结算积分。"""
-    with _PLOT_LOCK:
-        from matplotlib.figure import Figure
-        from matplotlib.backends.backend_agg import FigureCanvasAgg
-        font = _cjk_font()
-        fig = Figure(figsize=(10, 5), dpi=100, facecolor='white')
-        FigureCanvasAgg(fig)
-        ax = fig.add_subplot(111)
-        points = list(stats['points'])
-        xs = list(range(len(points)))
-        ax.plot(xs, points, color='blue', marker='o', markersize=4, linewidth=1.2)
-        ax.set_title(f'{player} {now.month}月积分走势', fontproperties=font, fontsize=13)
-        ax.set_xlabel('局数（0 为当月首场赛前积分）', fontproperties=font)
-        ax.set_ylabel('积分', fontproperties=font)
-        if points:
-            pad = max(1.0, len(points) * .03)
-            ax.set_xlim(-pad, len(points) - 1 + pad)
-            ax.annotate(f'{points[0]:.2f}', (0, points[0]), xytext=(4, 8),
-                        textcoords='offset points', fontsize=9)
-            ax.annotate(f'{points[-1]:.2f}', (xs[-1], points[-1]), xytext=(-4, 10),
-                        ha='right', textcoords='offset points', fontsize=10, fontweight='bold')
-        ax.grid(True)
-        fig.subplots_adjust(left=.09, right=.97, top=.92, bottom=.13)
+    with _plot_slot():
+        with phase('history_plot_load'):
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+            font = _cjk_font()
+        with phase('history_plot_draw'):
+            fig = Figure(figsize=(10, 5), dpi=100, facecolor='white')
+            FigureCanvasAgg(fig)
+            ax = fig.add_subplot(111)
+            points = list(stats['points'])
+            xs = list(range(len(points)))
+            ax.plot(xs, points, color='blue', marker='o', markersize=4, linewidth=1.2)
+            ax.set_title(f'{player} {now.month}月积分走势', fontproperties=font, fontsize=13)
+            ax.set_xlabel('局数（0 为当月首场赛前积分）', fontproperties=font)
+            ax.set_ylabel('积分', fontproperties=font)
+            if points:
+                pad = max(1.0, len(points) * .03)
+                ax.set_xlim(-pad, len(points) - 1 + pad)
+                ax.annotate(f'{points[0]:.2f}', (0, points[0]), xytext=(4, 8),
+                            textcoords='offset points', fontsize=9)
+                ax.annotate(f'{points[-1]:.2f}', (xs[-1], points[-1]), xytext=(-4, 10),
+                            ha='right', textcoords='offset points', fontsize=10, fontweight='bold')
+            ax.grid(True)
+            fig.subplots_adjust(left=.09, right=.97, top=.92, bottom=.13)
         return _figure_png(fig)
 
 
@@ -132,7 +156,7 @@ class PlayerHistory:
     # 成功结果额外留一份"旧数据"，用于接口抖动时先给数、再说明是缓存。
     STALE_SECONDS = 6 * 3600
     PAGE_SIZE = 50
-    MONTH_MAX_PAGES = 8       # 最多 8 页（400 局）；更多时明确说明不返回不完整统计
+    MONTH_MAX_PAGES = 16      # 最多 16 页（800 局）；更多时明确说明不返回不完整统计
 
     def __init__(self, fetch=None, now=None, render=None, log=None, render_monthly=None):
         self.fetch = fetch or self._fetch
@@ -190,6 +214,91 @@ class PlayerHistory:
             raise ValueError('invalid history response')
         return result
 
+    def _fetch_attempt(self, endpoint, params, timeout, attempt):
+        page = int(params.get('page', 1)) if endpoint == 'history' else 0
+        name = ('history_fetch_user' if endpoint == 'user' else
+                'history_fetch_first' if page == 1 else
+                'history_fetch_second' if page == 2 else 'history_fetch_page')
+        started = time.monotonic()
+        outcome = 'ok'
+        error = {}
+        try:
+            with phase(name):
+                return self.fetch(endpoint, params, timeout)
+        except BaseException as exc:
+            outcome = 'error'
+            error['error_type'] = type(exc).__name__
+            raise
+        finally:
+            _phase_record('history_fetch_attempt', phase=name, page=page, attempt=attempt + 1,
+                          outcome=outcome, elapsed_ms=round((time.monotonic()-started)*1000, 3), **error)
+
+    def _history_text(self, player, sample, wins, losses, draws, user,
+                      total_games, total_wins, rank, history_ok, errors):
+        lines = [f'玩家：{player}']
+        if sample:
+            record = f'{wins}胜{losses}负' + (f'{draws}平' if draws else '')
+            lines.append(f'最近 {sample} 局：{record}，胜率 {wins / sample * 100:.2f}%')
+        elif history_ok:
+            lines.append('最近 100 局：暂无竞技记录')
+        else:
+            lines.append('最近 100 局：暂未取到（接口超时/失败）')
+        if total_games:
+            lines.append(f'总场数：{total_games}')
+            lines.append(f'总胜率：{total_wins / total_games * 100:.2f}%')
+        else:
+            lines.append('总场数：暂未取到')
+            lines.append('总胜率：暂未取到')
+        if not user:
+            lines.append('当前排名：暂未取到')
+            lines.append('当前分数：暂未取到')
+        else:
+            lines.append(f'当前排名：{rank}' if rank > 0 else '当前排名：未上榜')
+            try:
+                score = number(user.get('pt'))
+            except (TypeError, ValueError):
+                score = None
+            lines.append(f'当前分数：{score:g}' if score is not None else '当前分数：暂未取到')
+        text = '\n'.join(lines)
+        if not sample and not user:
+            text += '\n未查到竞技资料，请确认玩家名完整且正确。'
+        return text
+
+    def _monthly_text(self, player, stats, now, historical, user, rank, score, errors):
+        rate = f'{stats["rate"]:.2f}%' if stats['count'] else '暂无'
+        score_label = '最后一场结算分' if historical else '当前分数'
+        if score is None:
+            score_line = f'{score_label}：暂未取到'
+        elif float(score).is_integer():
+            score_line = f'{score_label}：{score:.0f}'
+        else:
+            score_line = f'{score_label}：{score:.2f}'
+        if historical:
+            rank_line = '历史排名：暂未取到'
+        elif rank > 0:
+            rank_line = f'当前排名：{rank}'
+        elif user:
+            rank_line = '当前排名：未上榜'
+        else:
+            rank_line = '当前排名：暂未取到'
+        text = '\n'.join([f'玩家：{player}', f'{now.month}月场次：{stats["count"]}',
+                          f'{now.month}月胜率：{rate}', score_line, rank_line])
+        return text
+
+    def _history_without_chart(self, text, history_ok):
+        return text + ('\n历史接口暂时不可用，本次只显示资料字段。' if not history_ok
+                       else '\n最近没有可绘制走势的竞技对局。')
+
+    def _monthly_without_chart(self, text, now, historical):
+        period = f'{now.month}月' if historical else '本月'
+        return text + f'\n{period}暂无竞技记录，无法绘制走势图。'
+
+    def _ready_reply(self, reply, text):
+        return reply
+
+    def _stale_note(self, minutes, elapsed):
+        return f'\n（以上为 {minutes} 分钟前的缓存；刚才萌卡接口失败或超时，本次查询 {elapsed:.0f} 秒）'
+
     def handle(self, player):
         if not player or len(player) > 100:
             return '格式：历史 玩家名，例如：历史 花无十日红。'
@@ -218,7 +327,7 @@ class PlayerHistory:
                         errors[endpoint] = 'deadline'
                         raise TimeoutError()
                     try:
-                        return self.fetch(endpoint, params, min(budget, remaining))
+                        return self._fetch_attempt(endpoint, params, min(budget, remaining), attempt)
                     except (OSError, TimeoutError, ValueError) as exc:
                         seen.append(type(exc).__name__)
                         if attempt >= retries:
@@ -231,11 +340,11 @@ class PlayerHistory:
             history_ok = True
             try:
                 # 接口对 page_num=100 会卡住（实测 30 秒超时）；改成两页 50，0.2 秒返回。
-                first_future = pool.submit(request, 'history',
+                first_future = pool.submit(copy_context().run, request, 'history',
                                            {'username': player, 'type': 1, 'page_num': 50}, 10, 1)
-                second_future = pool.submit(request, 'history',
+                second_future = pool.submit(copy_context().run, request, 'history',
                                             {'username': player, 'type': 1, 'page_num': 50, 'page': 2}, 10, 1)
-                user_future = pool.submit(request, 'user', {'username': player}, 5, 1)
+                user_future = pool.submit(copy_context().run, request, 'user', {'username': player}, 5, 1)
                 try:
                     first = first_future.result()
                 except Exception:
@@ -289,46 +398,21 @@ class PlayerHistory:
             total_games = int(user.get('athletic_all') or 0)
             total_wins = int(user.get('athletic_win') or 0)
             rank = int(user.get('arena_rank') or 0)
-            lines = [f'玩家：{player}']
-            if sample:
-                record = f'{wins}胜{losses}负' + (f'{draws}平' if draws else '')
-                lines.append(f'最近 {sample} 局：{record}，胜率 {wins / sample * 100:.2f}%')
-            elif history_ok:
-                lines.append('最近 100 局：暂无竞技记录')
-            else:
-                lines.append('最近 100 局：暂未取到（接口超时/失败）')
-            if total_games:
-                lines.append(f'总场数：{total_games}')
-                lines.append(f'总胜率：{total_wins / total_games * 100:.2f}%')
-            else:
-                lines.append('总场数：暂未取到')
-                lines.append('总胜率：暂未取到')
-            if not user:
-                lines.append('当前排名：暂未取到')
-                lines.append('当前分数：暂未取到')
-            else:
-                lines.append(f'当前排名：{rank}' if rank > 0 else '当前排名：未上榜')
-                try:
-                    score = number(user.get('pt'))
-                except (TypeError, ValueError):
-                    score = None
-                lines.append(f'当前分数：{score:g}' if score is not None else '当前分数：暂未取到')
-            text = '\n'.join(lines)
-            if not rows and not user:
-                text += '\n未查到竞技资料，请确认玩家名完整且正确。'
+            text = self._history_text(player, sample, wins, losses, draws, user,
+                                      total_games, total_wins, rank, history_ok, errors)
 
             # 图按 APK 口径：最近 N 场（N=本次已取到的竞技对局数），一次请求、不再翻月。
             stats = athletic_stats(player, rows, now)
             if stats['count']:
                 try:
                     png = self.render(player, stats, now)
-                    reply = CardReply(text, 'base64://' + base64.b64encode(png).decode('ascii'))
+                    reply = CardReply(text, 'base64://' + _base64_png(png))
                     reply.image_fallback = '\n积分走势图发送失败，请稍后重新查询。'
                 except Exception:
                     reply = text + '\n积分走势图生成失败，统计结果仍可查看。'
             else:
-                reply = text + ('\n历史接口暂时不可用，本次只显示资料字段。' if not history_ok
-                                else '\n最近没有可绘制走势的竞技对局。')
+                reply = self._history_without_chart(text, history_ok)
+            reply = self._ready_reply(reply, text)
             self.cache[key] = (time.monotonic(), reply)
             self.cache.move_to_end(key)
             while len(self.cache) > 16:
@@ -345,8 +429,7 @@ class PlayerHistory:
                 cached_reply, age = stale
                 minutes = max(1, int(age // 60))
                 reply = self._with_note(
-                    cached_reply,
-                    f'\n（以上为 {minutes} 分钟前的缓存；刚才萌卡接口失败或超时，本次查询 {elapsed:.0f} 秒）')
+                    cached_reply, self._stale_note(minutes, elapsed))
                 self._log('历史查询失败，已返回缓存：玩家=%s，耗时 %.1f 秒，失败腿=%s，缓存 %d 分钟' % (
                     player, elapsed, self._errors_text(errors), minutes))
                 return reply
@@ -389,7 +472,7 @@ class PlayerHistory:
                         errors[endpoint] = 'deadline'
                         raise TimeoutError()
                     try:
-                        return self.fetch(endpoint, params, min(budget, remaining))
+                        return self._fetch_attempt(endpoint, params, min(budget, remaining), attempt)
                     except (OSError, TimeoutError, ValueError) as exc:
                         seen.append(type(exc).__name__)
                         if attempt >= retries:
@@ -405,7 +488,7 @@ class PlayerHistory:
                 from concurrent.futures import ThreadPoolExecutor
                 pool = ThreadPoolExecutor(max_workers=2)
                 try:
-                    user_future = pool.submit(request, 'user', {'username': player}, 5, 1)
+                    user_future = pool.submit(copy_context().run, request, 'user', {'username': player}, 5, 1)
                     rows, complete = self._month_rows(player, start, request)
                     try:
                         user = user_future.result()
@@ -431,34 +514,17 @@ class PlayerHistory:
                     score = number(user.get('pt'))
                 except (TypeError, ValueError):
                     score = None
-            rate = f'{stats["rate"]:.2f}%' if stats['count'] else '暂无'
-            score_label = '最后一场结算分' if historical else '当前分数'
-            if score is None:
-                score_line = f'{score_label}：暂未取到'
-            elif float(score).is_integer():
-                score_line = f'{score_label}：{score:.0f}'
-            else:
-                score_line = f'{score_label}：{score:.2f}'
-            if historical:
-                rank_line = '历史排名：暂未取到'
-            elif rank > 0:
-                rank_line = f'当前排名：{rank}'
-            elif user:
-                rank_line = '当前排名：未上榜'
-            else:
-                rank_line = '当前排名：暂未取到'
-            text = '\n'.join([f'玩家：{player}', f'{now.month}月场次：{stats["count"]}',
-                              f'{now.month}月胜率：{rate}', score_line, rank_line])
+            text = self._monthly_text(player, stats, now, historical, user, rank, score, errors)
             if stats['count']:
                 try:
                     png = self.render_monthly(player, stats, now)
-                    reply = CardReply(text, 'base64://' + base64.b64encode(png).decode('ascii'))
+                    reply = CardReply(text, 'base64://' + _base64_png(png))
                     reply.image_fallback = '\n积分走势图发送失败，请稍后重新查询。'
                 except Exception:
                     reply = text + '\n积分走势图生成失败，统计结果仍可查看。'
             else:
-                period = f'{now.month}月' if historical else '本月'
-                reply = text + f'\n{period}暂无竞技记录，无法绘制走势图。'
+                reply = self._monthly_without_chart(text, now, historical)
+            reply = self._ready_reply(reply, text)
             self.cache[key] = (time.monotonic(), reply)
             self.cache.move_to_end(key)
             while len(self.cache) > 16:
@@ -475,8 +541,7 @@ class PlayerHistory:
                 cached_reply, age = stale
                 minutes = max(1, int(age // 60))
                 reply = self._with_note(
-                    cached_reply,
-                    f'\n（以上为 {minutes} 分钟前的缓存；刚才萌卡接口失败或超时，本次查询 {elapsed:.0f} 秒）')
+                    cached_reply, self._stale_note(minutes, elapsed))
                 self._log('%s查询失败，已返回缓存：玩家=%s，耗时 %.1f 秒，失败腿=%s，缓存 %d 分钟' % (
                     label, player, elapsed, self._errors_text(errors), minutes))
                 return reply

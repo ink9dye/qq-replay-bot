@@ -50,7 +50,7 @@ def task_label(value):
     value = str(value).rsplit('/', 1)[-1]
     return value if value in {'roster','recordings','matrix','matrix-cell','card-report','card-table',
         'groups','deck-candidates','cards-extra','deck-detail','build','side-analysis',
-        'side-recent','usage','winrate','flow'} else 'other'
+        'side-recent','query-side-plan','player-search','usage','winrate','flow'} else 'other'
 
 
 class ObservedQueryLock:
