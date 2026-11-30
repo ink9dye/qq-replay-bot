@@ -52,6 +52,8 @@
 | 文档 | 一句话 | 状态 |
 |---|---|---|
 | [`ALERTING_AND_WAL_20261106.md`](ALERTING_AND_WAL_20261106.md) | 告警重构（PSI/重启/OOM/WAL/磁盘）与降噪 | 现行 |
+| [`RETENTION_SWEEP_20261130.md`](RETENTION_SWEEP_20261130.md) | 保留期改每日 03:50 批量清理，排在预存之前；窗口 28~29 天 | 现行 |
+| [`FACT_SYNC_SKIP_20261130.md`](FACT_SYNC_SKIP_20261130.md) | 启动事实同步按解析版本跳过，重启由 50 分钟降到约 3 分钟 | 现行 |
 | [`STRESS_ANDROID_20261107.md`](STRESS_ANDROID_20261107.md) | 容量结论：查询 1–2 人、观战 30–50 台，瓶颈内存/全局锁 | 现行 |
 | [`STRESS_RESULT_20261107.md`](STRESS_RESULT_20261107.md) | 受控压测原始结果 | 现行（数据） |
 | [`BANDWIDTH_ACCESS_ANALYSIS_20261106.md`](BANDWIDTH_ACCESS_ANALYSIS_20261106.md) | 3M 带宽访问/容量分析 | 现行 |

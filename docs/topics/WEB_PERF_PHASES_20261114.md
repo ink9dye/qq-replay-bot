@@ -83,3 +83,45 @@
 服务器编译通过；仅重启ygobot-card-precompute-watch，PID2283816→2482479，active/ExecMainStatus0。web2451469、QQ2414471、collector2277149不变，未daemon-reload，8787健康200。w7 started_at1794667691.175508及deadline不变，所有原日志inode相同/offset未倒退，samples148→149。
 
 生产rawSHA79dd150f40b410c20130d00aed7194db4ff2b990cdae3761f713f0d88510fe89。部署后使用实际生产脚本只读生成报告并断言含自动诊断/下一步验证，保存workflow-results/auto-diagnosis-20261115/deployed-report.md；未覆盖正式旧窗口报告。常驻watcher已重启清除旧导入模块缓存，后续窗口报告将使用新版；尚未等到下一次自然窗口结束，不声称其已经生成。未运行业务重查询。回滚：先diff保留后续修改，恢复本次实际report备份并授权仅重启watcher；不动日志/数据库/观察状态。
+
+## 单次录像候选查询身份复用（2026-11-16，本地审阅版）
+
+只改 `/statistics/api/groups?candidates=1&page=recordings&self_range=100&opponent_range=100` 的计算入口；该入口一次资格获取，没有资格SQL去重改动。基线取自刚下载生产四文件，top100生产仍为aac2c80dc2d29fb1。本地既有reuse_context候选保全原字节并审阅采用，未夹带QQ分阶段观测、安卓或其他候选。
+
+资格阶段已有身份上下文，但未传给命名；命名对同批digest重复读取。最小修改为snapshot默认关闭透传、录像候选开启、catalog_many识别本次已覆盖但身份未知的digest；范围外历史仍补读。源文件保持命名层原有新鲜检查，不复用资格层TTL存活值。权限、排名、排除/到期、质量与冻结算法不变，无跨请求缓存、锁重构、线程或频率变化。
+
+同一mode=ro事务/相同now和参数，服务器Python3.12串行比较：生产基线107.193秒/CPU25.451秒，候选首次78.044秒/CPU18.728秒，候选再次完整计算100.457秒/CPU21.341秒；三次完整JSON一致，双方各74标签，结果SHA前16为52d33badfdacb608。重复身份digest14919→0，命名补读15327→408；候选初次身份读取12.971秒、后续补读0.675秒，再次完整计算对应13.826/0.806秒。计时为嵌套项，不能叠加。再次计算不是HTTP响应缓存命中，且source缓存已过原TTL；HTTP队列/网络/浏览器/响应缓存耗时未测。
+
+同进程RSS高水位103636→110660→112020KiB，增加约8.19MiB；当前RSS89820→97228→97740KiB。无法从顺序样本隔离Python分配器、SQLite/OS缓存和换页，不能视为服务稳态增量。探针nice19、330秒超时、独立进程内存exec候选，约286秒完成并关闭事务，无常驻探针/生产代码写入。可确认重复工作减少，不承诺稳定端到端提速或长期零资源影响；候选再次计算仍100秒。
+
+本机py_compile/diff通过；六项新增+三项候选+四项阶段+十项参数+两项起手/下载共25项通过。test_top100旧测试11项中4失败/5个subtest错误，在新下载生产top100同环境同样复现，未改断言或称全量通过。实际生产四文件前后rawSHA不变，三服务active/8787健康200。未部署/重启/提交推送/发送消息。
+
+完整审阅、生产基线、candidate.patch、四候选、manifest、compare.jsonl及回滚记录在 `D:/pythons/qq-replay-bot/workflow-results/request-reuse-20261116/`。候选LF SHA前16依次top100 ec3f3e0cd8df3f94、filters ed76450802dbe70c、groups 5aa7cb01f69a0e74、names 51fa17121167c044。当前生产无需回滚；本地只撤销本轮小块和新增测试、保留原top100候选。将来上线必须重新diff最新生产、合并并发修改、备份实际四文件、核验字节，再写入；重启另行授权，不能夹带QQ或重启NapCat/collector，回滚只恢复届时实际备份，不恢复库/日志/观察状态。
+
+本轮起点五小时22%，阶段28%/37%；随后接口出现额度窗口重置（本任务未发起）。用户新指定“此时最多30%”时起点5%，停止线35%，不重置本轮预算。另核实query_core._cached同键在途直接报忙、不共享等待结果，负缓存2.5秒只记录后端PortalBusy；未修改并发机制，是否另修需看真实重试/失败证据。
+
+## 单次计算构成与探针对照分析（2026-11-16，本地完成，未部署）
+
+用户要求增强分析脚本，并明确脚本完成不等于允许继续性能修改。仅修改tools/web_latency_report.py、新增tests/test_web_execution_analysis.py；未改业务候选、QQ、安卓、缓存/线程/埋点/采样频率，无生产访问/重查询/部署/重启/推送。
+
+常规报告增加最慢5条成功计算的单条构成、已测顶层阶段、未解释余额、嵌套指标及诊断验收状态。仅对已知互斥顶层阶段求和；超过总计时停止余额推算，缺字段未知。identity_read跨资格/命名累计，不整段从eligible扣除，不将墙钟-CPU归因为IO。只保留5条明细，沿用既有有界日志读取。
+
+新增离线入口：`py -3.14 tools/web_latency_report.py --compare-probe workflow-results/request-reuse-20261116/compare.jsonl`。也可与--access并用；既有build_report调用方兼容。输出完整计算差异、输出摘要/equal检查、身份读取次数、CPU和RSS信息；限制最多20个已知标签样本，不输出参数或自由文本。明确同now/同摘要不独立证明同参数/事务/版本/资源，固定先后/OS页缓存限制，重复计算不冒充HTTP缓存命中。无效/读取截断显式提示。
+
+真实已有compare.jsonl离线结果：候选再次计算100.457秒，其中资格58.610、对手上下文9.024、未解释余额32.824秒；资格内部SQL29.445秒、源检查10.997秒及跨阶段身份14.631秒均为嵌套，不能相加。未解释余额不能直接叫命名或IO时间。完整三次输出相等，候选CPU下降，但稳定网页提速未证实。报告首屏依赖仍为未知，需要调用链及实际加载证据；本地源码loadDeckChoices由卡组输入框focus触发，不是实际浏览器验收。
+
+观察2–3天是保守安排，不是证据自动充分的保证；应先确认新版分析是否上线、相关查询是否发生、版本与阶段是否覆盖。当前仅本地增强，旧线上脚本不会自动输出新分析。不得将报告完成当作后续性能修改或部署许可。
+
+验证：Python3.14编译/diff检查通过；新增4项+原自动诊断5项=9项通过，覆盖真实32.824秒余额、嵌套不重复、缺失/重叠、结果不一致、隐私和常规报告接入。实际离线报告/manifest在D:/pythons/qq-replay-bot/workflow-results/execution-analysis-20261116/。候选脚本rawSHA前16 4b6e283ee0fd9743。用量首次接口不可用，结束读数15%/周2%，未因窗口重置重设既定35%停止线。
+
+上线待另行授权：部署前重新diff最新生产与基线并实际备份，仅更新report脚本；常驻watcher导入模块缓存需授权仅重启watcher，不重启web/QQ/collector/NapCat，不改观察state起点/offset或旧日志。服务器Python3.12及自然报告尚待上线阶段验证。本轮无生产回滚；将来回滚恢复届时实际脚本备份并授权重启watcher，禁止恢复观察状态/数据库/日志。本地只撤销本轮report脚本差异和新增测试，保留其他候选。
+
+### 分析脚本部署验收（2026-11-16 10:06，北京时间）
+
+用户明确授权部署分析脚本；性能候选继续暂停。重新下载生产web_latency_report.py（rawSHA79dd150f40b410c2），LF归一与HEAD基线一致后部署本轮唯一脚本（rawSHA4b6e283ee0fd9743）。生产实际备份 `/opt/ygobot/data/config-backups/execution-analysis-20261116-100629/web_latency_report.py`；同目录watch-state-audit-only.json仅供核对，禁止用于回滚状态。备份与改前线上字节一致，部署后chown ygo:ygo/编译通过。
+
+服务器Python3.12：4项新增+5项既有自动诊断测试共9项通过，候选在/tmp独立目录测试，未改生产测试包。仅重启ygobot-card-precompute-watch，PID2482479→2684175；web2570511/QQ2567631/collector2570524均不变，未daemon-reload，四服务active、8787/health200，NapCat未操作。
+
+w8 started_at1794754379.1675074及deadline不变；重启前后所有日志inode/offset一致，随后采样135→136，QQ offset341003→345126，其他未新增数据位置保持，不倒退。未覆盖观察状态/历史报告/日志。实际部署脚本从生产现有日志只读生成独立/tmp报告，断言包含最慢单次构成/诊断验收状态等新段落，已下载证据；未声称下一次自然窗口报告已生成，也未称新性能候选已加载或稳定提速。
+
+证据 `D:/pythons/qq-replay-bot/workflow-results/execution-analysis-20261116/deployment/`：改前生产脚本、deployment.txt、deployed-report.md。未发业务查询/QQ消息，未改QQ观测或任何业务性能候选，未提交推送。后续观察可继续2–3天，但是否足够以相关查询/阶段/版本覆盖判定；首屏浏览器证据仍未补齐。回滚先diff保全后续脚本修改，只恢复上述实际脚本备份、chown/编译并经授权仅重启watcher；禁止恢复audit state、数据库、日志或旧offset。

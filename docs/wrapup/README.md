@@ -1,37 +1,34 @@
-# 收尾文档
+# 历史收尾导航（wrapup）
 
-- [QQ 查卡预览图上线](WRAPUP_QQ_CARD_PREVIEW_20261121.md) — 已部署，含预览缓存、验收和回滚。
+> 这里只放**历史过程**：某轮任务改了什么、怎么验证、怎么回滚、留下什么坑。默认**不代表现状**；
+> 现状看 [`../core/CURRENT_STATE.md`](../core/CURRENT_STATE.md)，最近改动看 [`../../PROJECT_HANDOFF.md`](../../PROJECT_HANDOFF.md)。
+> 返回总导航：[`../INDEX.md`](../INDEX.md)。
 
-- [QQ 查卡提速与详情对齐](WRAPUP_QQ_CARD_FAST_20261121.md) — 已部署，含对照耗时、发售来源和回滚。
+## 先看这两份
 
-- [QQ 与网页名册读取减负](WRAPUP_ROSTER_SHARED_IO_20261121.md) — 已部署，含统计等价对照、重启验收和回滚。
+| 文档 | 用途 |
+|---|---|
+| [`WRAPUP_LEDGER.md`](WRAPUP_LEDGER.md) | **收尾台账**：按主题归类、一句话结论、状态（现行/部分/历史/待办）+ 未完成清单；找“这事做过没、结论还算不算”先看它 |
+| [`HANDOFF_ARCHIVE_20261123.md`](HANDOFF_ARCHIVE_20261123.md) | 2026-11-02 → 11-23 的旧交接流水，原样归档；当前交接看根目录 `PROJECT_HANDOFF.md` |
 
-- [QQ 查询提示与处理并行](WRAPUP_QQ_JOB_LATENCY_20261120.md) — 已部署，含旧回归修正、验收与回滚。
+## 按主题找（台账之外的单篇）
 
-- [QQ 换备按先后攻各取最新一局](WRAPUP_LATEST_SIDE_20261120.md) — 已部署，验证与回滚。
+| 主题 | 文档 |
+|---|---|
+| 卡片统计/构筑预计算 | [`WRAPUP_CARD_REPORT_PRECOMPUTE_20261108.md`](WRAPUP_CARD_REPORT_PRECOMPUTE_20261108.md)、[`WRAPUP_MATRIX_PRECOMPUTE_20261109.md`](WRAPUP_MATRIX_PRECOMPUTE_20261109.md) |
+| 单卡使用量/流向 | [`WRAPUP_CARD_USAGE_GAME1_20261111.md`](WRAPUP_CARD_USAGE_GAME1_20261111.md)、[`WRAPUP_CARD_USAGE_SESSION_20261115.md`](WRAPUP_CARD_USAGE_SESSION_20261115.md) |
+| 单卡胜率 | [`WRAPUP_CARD_WINRATE_ORDER_20261111.md`](WRAPUP_CARD_WINRATE_ORDER_20261111.md)、[`WRAPUP_CARD_WINRATE_OPENING_20261117.md`](WRAPUP_CARD_WINRATE_OPENING_20261117.md) |
+| QQ 查卡/资料 | [`WRAPUP_QQ_CARD_FAST_20261121.md`](WRAPUP_QQ_CARD_FAST_20261121.md)、[`WRAPUP_QQ_PROFILE_REUSE_20261118.md`](WRAPUP_QQ_PROFILE_REUSE_20261118.md) |
+| QQ 链路/卡死/丢消息 | [`WRAPUP_QQ_JOB_LATENCY_20261120.md`](WRAPUP_QQ_JOB_LATENCY_20261120.md)、[`WRAPUP_QQ_DICE_BURST_20261120.md`](WRAPUP_QQ_DICE_BURST_20261120.md) |
+| 录像/网页性能 | [`WRAPUP_RECORDINGS_OPENING_SAMPLE_20261113.md`](WRAPUP_RECORDINGS_OPENING_SAMPLE_20261113.md)、[`WRAPUP_WEB_LATENCY_20261107.md`](WRAPUP_WEB_LATENCY_20261107.md)、[`WEB_PERFORMANCE_NIGHT_20261106.md`](WEB_PERFORMANCE_NIGHT_20261106.md) |
+| 内存/2C2G | [`WRAPUP_MEM2G_20261108.md`](WRAPUP_MEM2G_20261108.md)、[`WRAPUP_WEB_MEMORY_SIDE_INFERENCE_20261109.md`](WRAPUP_WEB_MEMORY_SIDE_INFERENCE_20261109.md) |
+| 饼图/命名/组合 | [`WRAPUP_PIE_LEGEND_20261107.md`](WRAPUP_PIE_LEGEND_20261107.md)、[`WRAPUP_PIE_INTERSECTIONS_20261112.md`](WRAPUP_PIE_INTERSECTIONS_20261112.md)、[`WRAPUP_SERIES_AUTO_REFRESH_20261115.md`](WRAPUP_SERIES_AUTO_REFRESH_20261115.md) |
 
-- [卡片统计筛选与读库减负](WRAPUP_CARD_REPORT_READ_SPEED_20261119.md) — 已部署，观测依据、同库对照和回滚。
+> 完整清单不在这里重复；以 [`WRAPUP_LEDGER.md`](WRAPUP_LEDGER.md) 为准。
 
-- [QQ 与网页本地查卡复用](WRAPUP_CARD_SEARCH_SHARED_20261119.md) — 已部署，测试与回滚。
+## 写收尾的规矩
 
-- [QQ 与网页排位参与数统一](WRAPUP_RANK_PARTICIPATION_20261119.md) — 已部署，验证与回滚。
-
-- [前百内战与 QQ、网页复用核对](WRAPUP_INNER100_PARITY_20261119.md) — 已部署，附入口核对与回滚。
-
-- [QQ 与网页前 200 内战统一](WRAPUP_INNER_COUNT_20261119.md) — 共同资格、双计数、部署与回滚。
-
-- [QQ 卡片资料减负](WRAPUP_QQ_PROFILE_REUSE_20261118.md) — 已部署，验证与回滚。
-
-- [卡组筛选统一与回归复查](WRAPUP_DECK_FILTERS_20261119.md) — 已部署。
-
-- [内战资格和网页构筑减负](WRAPUP_INNER_PAIRS_BUILD_20261118.md)：对手配对复用、构筑单页提速、验证与回滚。
-
-
-- [卡报后台积压与重复计算修复](WRAPUP_CARD_REPORT_QUEUE_20261118.md) — 生产部署、浏览器冒烟、待验项与回滚。
-
-
-- [QQ单卡胜率使用与起手双结果](WRAPUP_CARD_WINRATE_OPENING_20261117.md)：双方前200，复用数据分两条回复；验证、部署与回滚。
-
-- [28天保留与QQ单卡胜率前200收尾](WRAPUP_RETENTION28_CARD200_20261117.md)：已部署，迁移32,287条；使用量/流向/卡组仍前100，验证及回滚。
-
-- [对局胜率按最新构筑修复](WRAPUP_GAME_WINRATE_BUILD_20261117.md)：2026-11-17已部署；与当前构筑录像同源，验证、版本与回滚。
+1. 一篇收尾 = 一个主题；写完在本目录 `README`/台账加一行，不复制到 `docs/INDEX.md`；
+2. 必须带：**版本 sha 前 16、验证命令与结果、回滚路径、遗留限制**；只写“已完成”等于没写；
+3. 结论要能被反驳：写清“哪些没验证、哪些不能宣称”；
+4. 收尾只追加、不改历史正文；现状变化回 `CURRENT_STATE` 与对应专题更新。
