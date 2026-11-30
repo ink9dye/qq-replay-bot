@@ -6177,3 +6177,12 @@ QQ继续NapCat，SnowLuma仅备用，未批准迁移；不花钱、不操作认�
 - 前200卡号清单扩到 937（top_codes 401 + 新增 536）；按维护者要求改为全自动增量：每 2 小时 :23 起跑、单批 15 分钟，锁忙或资源守卫触发时进入等待（退出 75，3 分钟后自动重试），到预算同样等待下一批，完成后停止。首批升级 4 张常用卡（42141493/10045474/97268402/23434538）；drop-in `50-2300.conf` + `91-auto.conf`，备份 `winrate-auto-20261130-000421`。
 - 预存调度统一规格：三态（就绪/运行/阻塞）+ P0–P2 优先级 + 指数退避 + `data/cache/precompute-state/` 状态账本；QQ 卡胜率 P1（Nice 10 / IO 6，3→30 分钟）、锁忙由 `precompute_lock.py` 写 `blocked/batch_lock_busy`（00:23 实测自动等待）、卡片快照 P0 已接入。定时任务已切到 `tools/build_card_winrate_all.py` 批量构建器（预载构筑+分块 facts+复用摘要）；灰流丽/决斗者之力完整 payload 与 collect 逐字段 **0 差异**，单卡 42–77 秒、3 张 203 秒，热门优先、跳过 24h 内 schema2，按增量批次跑。详见 `docs/topics/PRECOMPUTE_SCHEDULING_20261130.md`。
 - 预存统一改为增量分批，已写进 `AGENTS.md` §3.3.1（维护者 2026-11-30 确认）：所有预存/预计算有空跑一批、忙或到预算即停，不追求一次性全量。
+
+
+### 2026-11-29 23:40 暂停等待+重试推广到全部后台预计算
+
+- 按维护者「都推广」要求：deck-options、qq-card-snapshot、qq-card-winrate、qq-profile-daily/refresh、qq-winrate-basis 六个 unit 改为 flock -w 600 -E 75 + Restart=on-failure/RestartSec=120s/StartLimitIntervalSec=0（同 unit 不并行、新 tick 合并顶替）；roster、query-precompute、eligible-civil200 只加重试不套 batch.lock（roster 不能排在 1 小时长任务后；后两者工具自带锁）。
+- 工具退出码 0→75：deck_options 守卫跳过、eligible 守卫/锁/错误/慢、query_cache 锁忙、qq_card/qq_profiles 守卫中断；预算到期仍退出 0（不算失败）。卡报 min10 超时 180s→900s（负载下全量扫描需约 6 分钟，短超时白烧还丢活）。
+- 冲突处理：推送前发现 precompute_qq_card.py 被隔壁会话还原（8125→8004B、保留 11-24 mtime），以其线上版为底重做，对方删除的 payload/schema 校验两行原样保留。
+- 验证：五文件服务器 py_compile、九 unit systemd-analyze verify 通过；卡报循环实测矩阵 23:18、200:200 23:07 已落盘，min10 因负载多次退 75 后自动重试（新 900s 预算）。未重启业务服务。
+- 新 SHA16：deck_options `d966cd13a0444e2c`、eligible `1d039f406c3a2ac0`、query_cache `3cfd9d9f4aeeb166`、qq_card `bcc1e18316c2355a`、qq_profiles `eed3f148f94f3984`。备份 `/opt/ygobot/data/config-backups/precompute-retry-rollout-20261129-2335/`；回滚恢复工具原件、删除九个 90-retry.conf、daemon-reload。

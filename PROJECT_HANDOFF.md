@@ -13,6 +13,12 @@
 
 ## 最近改动
 
+### 2026-11-30 前200内战全入口统一
+
+- 维护者要求所有“前200内战／双方前200”按同一口径：双方当前名次均在1–200，保留期内历史录像按当时实际卡组匹配，包含同一玩家过去A和现在B，不以最新构筑裁剪。已固化到AGENTS与LOGIC_FREEZE，并关联网页专题；本次只更新规则文档。共用排名过滤与QQ双方200人口入口的现有源码读取结果与该定义一致，未重复测试、未部署运行文件、未重启服务。
+- AGENTS LF SHA16: `18e4f63b560f00be`; rollback: git revert this documentation commit.
+
+
 ### 2026-11-30 14:22 网页反向胜率、差值排序与历史卡组关键词
 
 - 网页新增使用后标准、反向胜率/差值两列与差值排序，CSV同步；保留网页胜负平分母与正向结果，同快照计算、旧响应格式按需升级落盘。真实对照四标准与原正向、入口及两卡排序验收通过；不重复测试组。
@@ -78,11 +84,3 @@
 - 改动：`_card_winrate_pages` 改为返回带 `forward_cards` 的 CardReply（两个节点，标题与正文不变），合并转发失败仍退回逐条发送（与改前一致）；`_card_query_reply` 的卡片资料段优先取 `forward_cards`，`卡片` 内部仍是两条独立节点；`card_winrate._table_lines/_section_lines` 在差值后追加 `（样本数：胜+负|胜+负）`（与胜率同分母，平局不计）；慢命令提示改为「约几秒；完成后合并为一条聊天记录」。口径、档案、缓存与发送队列均未改。
 - 验证：两文件 py_compile；本地专项新用例通过，`test_card_winrate` 候选与改前基线同为 5 项既有格式用例失败（未新增失败），服务层 15 项中 13 项通过、另 2 项为用例环境问题（缺 `test_bot` 路径、未注入 `card_extras`）；生产以 ygo 身份读真实档案渲染，`forward_nodes=2`、每行带样本数。仅重启 `ygo-qq`（1543361→1632106），state=online、NapCat 已连接、Web/采集 PID 未变，健康 200。
 - LF SHA16：`card_winrate 5a797b6c4ede2dd7`、`service dd04b72b6a769482`；备份 `/opt/ygobot/data/config-backups/winrate-forward-20261130-0902/`（两文件原件）。回滚恢复两文件、`chown ygo:ygo`，经批准仅重启 QQ。
-
-### 2026-11-29 23:40 暂停等待+重试推广到全部后台预计算
-
-- 按维护者「都推广」要求：deck-options、qq-card-snapshot、qq-card-winrate、qq-profile-daily/refresh、qq-winrate-basis 六个 unit 改为 flock -w 600 -E 75 + Restart=on-failure/RestartSec=120s/StartLimitIntervalSec=0（同 unit 不并行、新 tick 合并顶替）；roster、query-precompute、eligible-civil200 只加重试不套 batch.lock（roster 不能排在 1 小时长任务后；后两者工具自带锁）。
-- 工具退出码 0→75：deck_options 守卫跳过、eligible 守卫/锁/错误/慢、query_cache 锁忙、qq_card/qq_profiles 守卫中断；预算到期仍退出 0（不算失败）。卡报 min10 超时 180s→900s（负载下全量扫描需约 6 分钟，短超时白烧还丢活）。
-- 冲突处理：推送前发现 precompute_qq_card.py 被隔壁会话还原（8125→8004B、保留 11-24 mtime），以其线上版为底重做，对方删除的 payload/schema 校验两行原样保留。
-- 验证：五文件服务器 py_compile、九 unit systemd-analyze verify 通过；卡报循环实测矩阵 23:18、200:200 23:07 已落盘，min10 因负载多次退 75 后自动重试（新 900s 预算）。未重启业务服务。
-- 新 SHA16：deck_options `d966cd13a0444e2c`、eligible `1d039f406c3a2ac0`、query_cache `3cfd9d9f4aeeb166`、qq_card `bcc1e18316c2355a`、qq_profiles `eed3f148f94f3984`。备份 `/opt/ygobot/data/config-backups/precompute-retry-rollout-20261129-2335/`；回滚恢复工具原件、删除九个 90-retry.conf、daemon-reload。
