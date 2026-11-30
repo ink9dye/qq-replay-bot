@@ -171,3 +171,13 @@
 - 生产以 `ygo` 身份读真实档案渲染灰流丽：4 页；总表 5 行头 + 三段各 3 行；卡组页两段各 5 行。
 - LF SHA16：`card_winrate 3444e0df5ccb3083`（其余同前：`qq_card_cache d41549d6de02ac1a`、`service 6f4be286310ac236`、`statistics_portal 01ed2667d627ae74`、`build_card_winrate_all 234bd883af208aa6`、`precompute_qq_card c7ced2a535b925fd`）。
 - 回滚：恢复 `data/config-backups/winrate-shared-20261130-1110/` 里的上一版 `card_winrate.py`，`chown ygo:ygo`，经批准仅重启 QQ。
+
+## 网页统计的反向胜率与差值（2026-11-30）
+
+维护者要求卡片统计整表新增两列，并确认增加“使用后”标准。起手中对比起手无，抽到后对比未抽到，使用后对比未使用；投入后保留原口径，两列显示—。差值是当前胜率减反向胜率，单位pp；下拉排序及点击差值表头按差值降序，无比较样本置尾，差值相同按小局数及卡号稳定排列。CSV附other_rate（0–1）和difference_pp。
+
+同一资格、卡片事实和筛选下计算反向臂，仅统计投入该卡的视角；未抽到要求draw_complete=1、未使用要求usage_complete=1，起手无要求initial_count明确为0，缺失/未知不当作0。沿用网页既有胜负平分母及win_rate返回结构，不把QQ胜负分母直接替换到网页。行字段other复用已有胜率字典结构，difference为百分点。组合行的反向臂是起手记录明确但未同时抓到组合。入选门槛、正向胜率、人数和既有排序不变。
+
+响应version=2。旧版默认成品及响应缓存缺少反向字段时按未命中处理，正常入口计算一次落盘，后续复用；后台定时器自然生成新版成品，本轮未追加全量预热。一次真实快照对照核对四标准及原正向结果不变，反向结果对照既有rates/win_rate；部署后一次实际入口核验新标准/字段，追加排序仅补两卡定向验收，无重复测试组。源文件版本与具体结果见CURRENT_STATE。
+
+完整回滚：核对后续差异后恢复 `data/config-backups/web-reverse-20261130-141420/` 六文件；若同时回滚后续关键词修复，再恢复 `data/config-backups/web-deck-match-20261130-142236/bot/statistics_autocomplete.js`，chown ygo:ygo，仅重启Web。只回滚差值排序可恢复 `data/config-backups/web-sort-20261130-141608/` 三文件。
