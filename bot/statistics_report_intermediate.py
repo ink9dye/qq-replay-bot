@@ -235,7 +235,9 @@ def response_identity(database, key):
     from urllib.parse import parse_qs
     database = Path(database)
     normalized = parse_qs(key[1], keep_blank_values=True)
-    encoded = json.dumps([7, str(database.resolve()), response_version(database), normalized],
+    from .statistics_rank_scope import ranked_key, membership_version
+    ranks = membership_version(database) if ranked_key(key) else None
+    encoded = json.dumps([8, str(database.resolve()), response_version(database), normalized, ranks],
                          sort_keys=True).encode()
     return database.parent/'query-cache/card-report.sqlite3','response:'+hashlib.sha256(encoded).hexdigest()
 

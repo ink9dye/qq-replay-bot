@@ -13,6 +13,13 @@
 
 ## 最近改动
 
+### 2026-11-30 14:54 前200资格版本与分批排名预存整合
+
+- 按维护者授权整合现有rank_scope/共享排名缓存及原rank-refresh调度，所有Web/QQ成品、档案、候选、响应和矩阵下钻共用成员资格版本；生成/读取两端同门槛，保留历史录像、原分母及按需落盘。临时发布脚本不进入运行依赖。
+- 16项定向用例分组通过且未重复已通过组；真实卡报4.173秒命中资格/事实预存；单QQ档案首次75.22秒后落盘，ygo身份可读；健康200、三服务active。首批99条及后续100条排名已保存，剩余按预算/退避更新，QQ底座原周期继续刷新。详见CURRENT_STATE与预存调度§9。
+- 完整回滚 `data/config-backups/rank-membership-20261130-144658` 原18文件；经批准加载Web/QQ，采集/NapCat未动。LF SHA16：rank_scope `23a255cc7acdbeec`、rank-refresh `81a9f6f9b0dcb3b0`、eligible `df332e9f6527ce3c`。AGENTS同步预存与整合纪律。
+
+
 ### 2026-11-30 前200内战全入口统一
 
 - 维护者要求所有“前200内战／双方前200”按同一口径：双方当前名次均在1–200，保留期内历史录像按当时实际卡组匹配，包含同一玩家过去A和现在B，不以最新构筑裁剪。已固化到AGENTS与LOGIC_FREEZE，并关联网页专题；本次只更新规则文档。共用排名过滤与QQ双方200人口入口的现有源码读取结果与该定义一致，未重复测试、未部署运行文件、未重启服务。
@@ -77,10 +84,3 @@
 - `tools/cleanup_disk.py` 扩成规则表：`/tmp` 矩阵副本 18h、备份中间文件 48h、`/tmp/ygobot-*` 7d、`bot-before-*` 7d、`cache/*.migrated-*` 7d、`config-backups` 60d（磁盘 ≥80% 时 14d）；保留 `max(mtime,ctime)` 与 `fuser` 检查，无删除时静默。
 - 验证：服务器 py_compile；`/tmp` 沙箱 + 平移时钟 6 删 4 留、二次运行静默；安装后删除 8 天前 `/tmp/ygobot-sync-20261122-215501`，cron 包装 rc=0；未重启服务，8787/8788=200。
 - SHA16 `d880fea4cd15ec57`；备份 `data/config-backups/disk-cleanup-20261130/`；回滚恢复其中旧脚本为 `/usr/local/sbin/ygobot-disk-cleanup.py`（root:root 644），无需 daemon-reload。
-
-### 2026-11-30 09:03 单卡胜率合并成一条聊天记录、差值后补样本数
-
-- 维护者要求：`单卡胜率` 原来「使用」「起手」两条连发会刷屏，合并成一条聊天记录；每行的「差」后面再写两臂样本数，形如 `（样本数：11|2）`。
-- 改动：`_card_winrate_pages` 改为返回带 `forward_cards` 的 CardReply（两个节点，标题与正文不变），合并转发失败仍退回逐条发送（与改前一致）；`_card_query_reply` 的卡片资料段优先取 `forward_cards`，`卡片` 内部仍是两条独立节点；`card_winrate._table_lines/_section_lines` 在差值后追加 `（样本数：胜+负|胜+负）`（与胜率同分母，平局不计）；慢命令提示改为「约几秒；完成后合并为一条聊天记录」。口径、档案、缓存与发送队列均未改。
-- 验证：两文件 py_compile；本地专项新用例通过，`test_card_winrate` 候选与改前基线同为 5 项既有格式用例失败（未新增失败），服务层 15 项中 13 项通过、另 2 项为用例环境问题（缺 `test_bot` 路径、未注入 `card_extras`）；生产以 ygo 身份读真实档案渲染，`forward_nodes=2`、每行带样本数。仅重启 `ygo-qq`（1543361→1632106），state=online、NapCat 已连接、Web/采集 PID 未变，健康 200。
-- LF SHA16：`card_winrate 5a797b6c4ede2dd7`、`service dd04b72b6a769482`；备份 `/opt/ygobot/data/config-backups/winrate-forward-20261130-0902/`（两文件原件）。回滚恢复两文件、`chown ygo:ygo`，经批准仅重启 QQ。

@@ -70,7 +70,10 @@ def guard():
     return None
 
 
-def _fresh(database, code, now):
+def _fresh(database, code, now, rank_version=None):
+    if rank_version is None:
+        from bot.statistics_rank_scope import membership_version
+        rank_version = membership_version(database, now)
     item = qq_card_cache._load_winrate(qq_card_cache.winrate_path(database, code))
     if not item:
         return False
@@ -82,6 +85,8 @@ def _fresh(database, code, now):
             and isinstance(payload20, dict)
             and payload.get('schema') == 3
             and payload20.get('schema') == 3
+            and payload.get('rank_membership_version') == rank_version
+            and payload20.get('rank_membership_version') == rank_version
             and isinstance(payload.get('sections'), dict)
             and isinstance(payload20.get('sections'), dict)
             and isinstance(built, (int, float))
@@ -131,10 +136,10 @@ def rank_rest(build_map, index, seen):
     return [code for code, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
 
 
-def build_payload(db, replay_root, now, code, info, selected, facts, opponents, decks, baselines, name):
+def build_payload(db, replay_root, now, code, info, selected, facts, opponents, decks, baselines, name, rank_version=None):
     """复用 card_winrate 的同一份汇总：综合 / 主卡局 / Side局 三段一次算完。"""
     payload = cw.build_payload(db, replay_root, now, code, info, selected, facts,
-                               opponents, decks, baselines, name, 20)
+                               opponents, decks, baselines, name, 20, rank_version=rank_version)
     return cw.shrink(payload, 5), payload
 
 
@@ -156,6 +161,8 @@ def main():
     replay_root = str(Path(args.database).parent / 'replays')
     with sqlite3.connect('file:%s?mode=ro' % args.database, uri=True) as db:
         db.row_factory = sqlite3.Row
+        from bot.statistics_rank_scope import membership_version
+        rank_version = membership_version(db, now)
         if snap is None:
             basis = cw._basis(db, replay_root, now)
             decks = cw._popular_decks(db, replay_root, now)
@@ -177,7 +184,7 @@ def main():
             order = card_order(args.database, index)
             order.extend(rank_rest(build_map, index, set(order)))
             cards = order[:args.limit] if args.limit else order
-        cards = [code for code in cards if args.force or not _fresh(args.database, code, now)]
+        cards = [code for code in cards if args.force or not _fresh(args.database, code, now, rank_version)]
         if not cards:
             precompute_state.write(TASK, 'idle', priority=PRIORITY, total=0, remaining=0)
             emit('batch_done', done=0, skipped=0, failed=0, total=0)
@@ -200,6 +207,8 @@ def main():
                 emit('batch_wait', reason='max_seconds', done=done, total=len(cards))
                 return 75
             reason = None if args.force else guard()
+            if membership_version(db) != rank_version:
+                reason = 'rank_membership_changed'
             if reason:
                 precompute_state.write(TASK, 'blocked', priority=PRIORITY, reason=reason,
                                        total=len(cards), remaining=len(cards) - done,
@@ -255,13 +264,9 @@ def main():
                 facts = merged.get(info['canonical_card'], {})
                 name = resolve_code(Path(args.database).resolve().parent, code, db)[1]
                 payload5, payload20 = build_payload(db, replay_root, now, code, info, selected,
-                                                    facts, opponents, decks, baselines, name)
+                                                    facts, opponents, decks, baselines, name, rank_version)
                 if not args.dry_run:
-                    item = dict(version=qq_card_cache.VERSION, built_at=float(now),
-                                code=int(code), payload=payload5, payload20=payload20)
-                    try:
-                        qq_card_cache._atomic_gzip(qq_card_cache.winrate_path(args.database, code), item)
-                    except (OSError, TypeError, ValueError):
+                    if not qq_card_cache.winrate_put(args.database, code, payload5, now, payload20=payload20):
                         failed += 1
                         continue
                 done += 1

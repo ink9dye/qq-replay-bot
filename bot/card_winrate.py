@@ -57,7 +57,8 @@ def _stamp(db, now):
     games = db.execute('SELECT COUNT(*),MAX(received_at) FROM stat_games WHERE expires_at>?',
                        (float(now),)).fetchone()
     exclusions = db.execute('SELECT COUNT(*) FROM stat_exclusions').fetchone()
-    return (tuple(roster) if roster else None,
+    from .statistics_rank_scope import membership_version
+    return (membership_version(db, now), tuple(roster) if roster else None,
             tuple(revision) if revision else None,
             tuple(games), tuple(exclusions))
 
@@ -100,6 +101,8 @@ def _compute(database, replay_root, now, code, limit=MATCHUP_LIMIT):
                                  uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
         with phase('winrate_population'):
+            from .statistics_rank_scope import membership_version
+            rank_version = membership_version(db, now)
             basis = snapshot['rows'] if snapshot is not None else _basis(db, replay_root, now)
         with phase('winrate_card_builds'):
             info, selected = _card_views(db, basis, code)
@@ -117,7 +120,8 @@ def _compute(database, replay_root, now, code, limit=MATCHUP_LIMIT):
                 decks = _popular_decks(db, replay_root, now)
         with phase('winrate_summary'):
             payload = build_payload(db, replay_root, now, code, info, selected, facts,
-                                    opponents, decks, _baselines(basis), None, limit)
+                                    opponents, decks, _baselines(basis), None, limit,
+                                    rank_version=rank_version)
     return payload
 
 
@@ -188,7 +192,7 @@ def _baselines(basis):
 
 
 def build_payload(db, replay_root, now, code, info, selected, facts, opponents, decks,
-                  baselines, name=None, limit=MATCHUP_LIMIT):
+                  baselines, name=None, limit=MATCHUP_LIMIT, *, rank_version=None):
     """综合 / 主卡局 / Side局 三段共用同一批人口、事实、对手与热门卡组，口径不变。"""
     # initial_count is opening-hand evidence; drawn also includes later draws.
     opening_facts = {key: dict(fact, used=(int(fact['initial_count'] > 0)
@@ -210,7 +214,8 @@ def build_payload(db, replay_root, now, code, info, selected, facts, opponents, 
         return data, dict(base=other['matchups']['base'], order=other['order'])
 
     payload = dict(card=info['canonical_card'], code=code, name=name,
-                   generated_at=float(now), schema=SCHEMA, baseline=baselines)
+                   generated_at=float(now), schema=SCHEMA, baseline=baselines,
+                   rank_membership_version=rank_version)
     sections = {}
     for split in SPLITS:
         rows = _split_rows(selected, split)
@@ -311,7 +316,8 @@ def collect(database, replay_root, now, card_name=None, *, code=None, limit=MATC
         with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro',
                                      uri=True, timeout=5)) as db:
             code, name = resolve_code(Path(database).resolve().parent, code, db)
-    key = (str(Path(database).resolve()), code, limit)
+    from .statistics_rank_scope import membership_version
+    key = (str(Path(database).resolve()), code, limit, membership_version(database, now))
     current = time.monotonic()
     with _LOCK:
         hit = _CACHE.get(key)

@@ -6186,3 +6186,11 @@ QQ继续NapCat，SnowLuma仅备用，未批准迁移；不花钱、不操作认�
 - 冲突处理：推送前发现 precompute_qq_card.py 被隔壁会话还原（8125→8004B、保留 11-24 mtime），以其线上版为底重做，对方删除的 payload/schema 校验两行原样保留。
 - 验证：五文件服务器 py_compile、九 unit systemd-analyze verify 通过；卡报循环实测矩阵 23:18、200:200 23:07 已落盘，min10 因负载多次退 75 后自动重试（新 900s 预算）。未重启业务服务。
 - 新 SHA16：deck_options `d966cd13a0444e2c`、eligible `1d039f406c3a2ac0`、query_cache `3cfd9d9f4aeeb166`、qq_card `bcc1e18316c2355a`、qq_profiles `eed3f148f94f3984`。备份 `/opt/ygobot/data/config-backups/precompute-retry-rollout-20261129-2335/`；回滚恢复工具原件、删除九个 90-retry.conf、daemon-reload。
+
+
+### 2026-11-30 09:03 单卡胜率合并成一条聊天记录、差值后补样本数
+
+- 维护者要求：`单卡胜率` 原来「使用」「起手」两条连发会刷屏，合并成一条聊天记录；每行的「差」后面再写两臂样本数，形如 `（样本数：11|2）`。
+- 改动：`_card_winrate_pages` 改为返回带 `forward_cards` 的 CardReply（两个节点，标题与正文不变），合并转发失败仍退回逐条发送（与改前一致）；`_card_query_reply` 的卡片资料段优先取 `forward_cards`，`卡片` 内部仍是两条独立节点；`card_winrate._table_lines/_section_lines` 在差值后追加 `（样本数：胜+负|胜+负）`（与胜率同分母，平局不计）；慢命令提示改为「约几秒；完成后合并为一条聊天记录」。口径、档案、缓存与发送队列均未改。
+- 验证：两文件 py_compile；本地专项新用例通过，`test_card_winrate` 候选与改前基线同为 5 项既有格式用例失败（未新增失败），服务层 15 项中 13 项通过、另 2 项为用例环境问题（缺 `test_bot` 路径、未注入 `card_extras`）；生产以 ygo 身份读真实档案渲染，`forward_nodes=2`、每行带样本数。仅重启 `ygo-qq`（1543361→1632106），state=online、NapCat 已连接、Web/采集 PID 未变，健康 200。
+- LF SHA16：`card_winrate 5a797b6c4ede2dd7`、`service dd04b72b6a769482`；备份 `/opt/ygobot/data/config-backups/winrate-forward-20261130-0902/`（两文件原件）。回滚恢复两文件、`chown ygo:ygo`，经批准仅重启 QQ。

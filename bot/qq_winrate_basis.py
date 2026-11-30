@@ -84,7 +84,7 @@ def _members(db):
 
 def build(database, replay_root, now):
     from .card_winrate import _popular_decks
-    from .statistics_rank_scope import population_scope
+    from .statistics_rank_scope import population_scope, membership_version
     from .top100 import eligible_views
 
     replay_root = Path(replay_root)
@@ -92,6 +92,7 @@ def build(database, replay_root, now):
                                  uri=True, timeout=10)) as db:
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
+        rank_version = membership_version(db, now)
         with population_scope('200', '200'):
             basis = eligible_views(db, replay_root, float(now), False, 'default',
                                    annotate_series=False, with_diagnostics=False)
@@ -102,8 +103,11 @@ def build(database, replay_root, now):
                                   'WHERE singleton=1').fetchone()[0] or 0)
         builds_rowid = int(db.execute('SELECT COALESCE(MAX(rowid),0) FROM stat_builds').fetchone()[0] or 0)
         exclusions = int(db.execute('SELECT COUNT(*) FROM stat_exclusions').fetchone()[0] or 0)
+        if rank_version != membership_version(db, now):
+            raise ValueError('rank_membership_changed_during_build')
     rows = [row for row in rows if float(row.get('expires_at') or 0) > float(now)]
     meta = dict(built_at=float(now), scope=['200', '200'], check_files=False,
+                rank_membership_version=rank_version,
                 members=list(members), revision=revision, builds_rowid=builds_rowid,
                 exclusions=exclusions, views=len(rows), popular=len(popular),
                 source_max_recorded=max((float(row.get('recorded_at') or 0) for row in rows), default=0.0))
@@ -137,8 +141,11 @@ def load(database, now):
     built = meta.get('built_at')
     if not isinstance(built, (int, float)) or not 0 <= float(now) - float(built) <= MAX_AGE:
         return None
-    # 名册在 30 分钟内可能换人；胜率是聚合口径，允许这点漂移并在结果里保留
-    # 快照构建时间。成员列表仍写入 meta，供审计/人工核对，不作为硬命中条件。
+    from .statistics_rank_scope import membership_matches
+    if not membership_matches(database, meta, now):
+        return None
+    # Data age and eligibility are independent: retain build time for display,
+    # but never reuse a basis whose shared membership identity has changed.
     rows = [row for row in (payload.get('rows') or [])
             if isinstance(row, dict) and float(row.get('expires_at') or 0) > float(now)]
     if not rows:

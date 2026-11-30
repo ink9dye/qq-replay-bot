@@ -34,7 +34,7 @@ def load(data_dir, now, ttl=TTL):
         age = float(now) - float(checked) if isinstance(checked, (int, float)) else ttl + 1
         # 查询的 now 可能比写入时刻早几分钟（排队后才计算），未来时间戳不能当过期：
         # 否则一次迟到的请求会把整份缓存改写成本次刚查到的那几条。
-        if isinstance(rank, int) and rank > 0 and -FUTURE_SKEW <= age <= ttl:
+        if type(rank) is int and rank >= 0 and -FUTURE_SKEW <= age <= ttl:
             result[str(name).strip()] = (rank, float(checked))
     return result
 
@@ -42,7 +42,7 @@ def load(data_dir, now, ttl=TTL):
 def update(data_dir, values, now):
     """把新查到的名次合并进缓存；原子替换，失败静默（不影响查询）。"""
     fresh = {str(name).strip(): rank for name, rank in (values or {}).items()
-             if isinstance(rank, int) and rank > 0 and str(name).strip()}
+             if type(rank) is int and rank >= 0 and str(name).strip()}
     if not fresh:
         return
     try:

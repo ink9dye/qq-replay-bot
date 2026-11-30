@@ -978,6 +978,9 @@ class StatisticsPortal:
                 return None
             if json.loads(body).get('version') != 2:
                 return None
+            from .statistics_rank_scope import membership_matches
+            if '200' in scope and not membership_matches(self.database, json.loads(body), float(self.clock())):
+                return None
             return self._reply(200, body, 'application/json; charset=utf-8',
                                {'X-Statistics-State': 'precomputed',
                                 'X-Statistics-Saved-At': str(int(saved))})
@@ -1002,6 +1005,9 @@ class StatisticsPortal:
                 return None
             body = str(item['body'])
             if not body or len(body) > 8 * 1024 * 1024:
+                return None
+            from .statistics_rank_scope import membership_matches
+            if not membership_matches(self.database, json.loads(body), float(self.clock())):
                 return None
             if matrix_precomputed_scope(args) is None:
                 from .statistics_matrix import filter_snapshot
@@ -1125,7 +1131,9 @@ class StatisticsPortal:
         with self._card_metrics_lock:
             item=self._card_metrics_cache.get(key)
             if item is not None and 0.0<=now-item[0]<=ttl:
-                return item[1]
+                from .statistics_rank_scope import ranked_key, membership_matches
+                if not ranked_key(('card-metrics', key)) or membership_matches(self.database, json.loads(item[1][2])):
+                    return item[1]
             if item is not None:
                 self._card_metrics_cache.pop(key,None)
         return None
@@ -1431,7 +1439,7 @@ class StatisticsPortal:
         reply = self._reply(200, body, 'application/json; charset=utf-8')
         if len(reply[2]) <= QUERY_CACHE_MAX_BYTES:
             with self._query_cache_lock:
-                self._query_cache[key] = (0, time.monotonic(), reply)
+                self._query_cache[key] = (self._query_cache_stamp(key, 30), time.monotonic(), reply)
                 while (len(self._query_cache) > 32 or
                        sum(len(entry[2][2]) for entry in self._query_cache.values()) > QUERY_CACHE_MAX_BYTES):
                     oldest = min(self._query_cache, key=lambda k: self._query_cache[k][1])
@@ -1449,12 +1457,16 @@ class StatisticsPortal:
         return None
 
     def _query_cache_stamp(self,key,stamp_seconds):
+        from .statistics_rank_scope import ranked_key, membership_version
+        if ranked_key(key):
+            return (int(self.database.stat().st_mtime_ns//(stamp_seconds*1_000_000_000)),
+                    membership_version(self.database))
         if key and key[0] == 'query-card':
             # 2026-11-24：采集进程持续写库，按 DB mtime 30s 粒度判失效会让安卓 query-card
             # 缓存几乎永远不命中（每次查询全量重算并排队持全局锁，8s 等锁超时即 503）。
             # query-card 改按设计 TTL（300s）纯时间失效，响应自带 generated_at 数据时间；
             # 口径与取源不变，仅放宽复用窗口（维护者 2026-11-24 同意）。
-            return 0
+            return membership_version(self.database)
         if key and key[0] in ('roster','matrix'):
             from .statistics_roster_version import snapshot_version
             return snapshot_version(self.database)

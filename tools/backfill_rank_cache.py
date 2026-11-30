@@ -1,134 +1,121 @@
-# -*- coding: utf-8 -*-
-"""刷新非前100玩家的官方名次（7 天 TTL），供前200 口径使用。
+"""Budgeted official-rank refresh using the shared rank cache and batch scheduler.
 
-只读主库；写 data/rank-scope-index.json 快照（原子替换）+ 共享的
-data/statistics-rank-cache.json。以 ygo 身份运行（systemd 定时器），
-不重启服务、不写事实库。
-
-增量规则：快照比 --max-age-hours 旧就整轮重查，否则只补没有名次的玩家。
+Completed checks survive pauses. Failed checks never renew an old rank timestamp.
 """
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
-
-def write_snapshot(data_dir, ranks, saved_at=None):
-    """独立快照：只由本工具写，不会被其它进程的迟到请求整份改写。
-
-    saved_at 是"整轮核对完成"的时间；增量运行沿用上一次的值，避免把整轮刷新
-    一直往后推、永远等不到 full。
-    """
-    cleaned = {str(name).strip(): int(rank) for name, rank in ranks.items()
-               if isinstance(rank, int) and rank > 0 and str(name).strip()}
-    if not cleaned:
-        return 0
-    path = Path(data_dir) / 'rank-scope-index.json'
-    payload = {'version': 1, 'saved_at': float(saved_at or time.time()),
-               'players': dict(sorted(cleaned.items()))}
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
-    temporary.chmod(0o600)
-    temporary.replace(path)
-    return len(cleaned)
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
-def snapshot_state(data_dir):
-    """返回 (距上次整轮核对的秒数, saved_at)；没有快照就 (None, None)。"""
+def guard(minimum=250):
+    if Path('/run/ygobot-batch-pause').exists():
+        return 'batch_pause'
     try:
-        payload = json.loads((Path(data_dir) / 'rank-scope-index.json').read_text(encoding='utf-8'))
-        saved = float(payload['saved_at'])
-        return time.time() - saved, saved
-    except (OSError, ValueError, TypeError, KeyError):
-        return None, None
-
-
-def available_mb():
-    try:
-        for line in Path('/proc/meminfo').read_text().splitlines():
-            if line.startswith('MemAvailable:'):
-                return int(line.split()[1]) // 1024
-    except OSError:
-        return None
+        available = next(int(line.split()[1]) // 1024 for line in
+                         Path('/proc/meminfo').read_text().splitlines()
+                         if line.startswith('MemAvailable:'))
+        if available < minimum:
+            return 'memory_low'
+        pressure = Path('/proc/pressure/io').read_text().split('avg10=')[1].split()[0]
+        if float(pressure) >= 80:
+            return 'io_pressure'
+        if os.getloadavg()[0] > 4:
+            return 'load_high'
+    except (OSError, AttributeError, ValueError, StopIteration, IndexError):
+        pass
     return None
+
+
+def pending(players, known, now, max_age):
+    todo = [name for name in players if name not in known or now-known[name][1] >= max_age]
+    return sorted(todo, key=lambda name: (
+        0 if name in known and 0 < known[name][0] <= 250 else 1,
+        known.get(name, (0, 0))[1], name))
+
+
+def run_batch(data_dir, todo, fetch, *, max_seconds=120, limit=100, workers=2,
+              pressure=guard, clock=time.monotonic):
+    """Bound submissions, persist successes, stop between small network batches."""
+    from bot.statistics_rank_cache import update
+    started = clock()
+    planned = todo[:limit] if limit else todo
+    done = attempted = 0
+    reason = None
+    width = max(1, min(2, workers))
+    with ThreadPoolExecutor(max_workers=width) as pool:
+        for offset in range(0, len(planned), width):
+            reason = pressure()
+            if reason or clock()-started >= max_seconds:
+                reason = reason or 'max_seconds'
+                break
+            jobs = {pool.submit(fetch, name): name for name in planned[offset:offset+width]}
+            values = {}
+            for future, name in jobs.items():
+                attempted += 1
+                try:
+                    rank = future.result()
+                    if type(rank) is int and rank >= 0:
+                        values[name] = rank
+                except Exception:
+                    pass
+            if values:
+                update(data_dir, values, time.time())
+                done += len(values)
+    remaining = len(todo)-done
+    if reason is None and remaining:
+        reason = 'batch_limit' if attempted == len(planned) and done == attempted else 'fetch_failed'
+    return dict(done=done, attempted=attempted, remaining=remaining,
+                reason=reason, seconds=round(clock()-started, 2))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', default='/opt/ygobot')
-    parser.add_argument('--workers', type=int, default=4)
-    parser.add_argument('--max-age-hours', type=float, default=20.0)
+    parser.add_argument('--workers', type=int, default=2)
+    parser.add_argument('--max-age-hours', type=float, default=1)
     parser.add_argument('--min-available-mb', type=int, default=250)
-    parser.add_argument('--limit', type=int, default=0)
+    parser.add_argument('--max-seconds', type=float, default=120)
+    parser.add_argument('--limit', type=int, default=100)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
-
-    root = Path(args.root).resolve()
-    sys.path.insert(0, str(root))
+    from bot import precompute_state
     from bot.arena_profile import fetch_profile, parse_profile
-    from bot.statistics_rank_cache import update
-    from bot.statistics_rank_scope import _stored_ranks
-
-    free = available_mb()
-    if free is not None and free < args.min_available_mb:
-        print('skip: available_memory=%dMB < %dMB' % (free, args.min_available_mb), flush=True)
+    from bot.statistics_rank_cache import load
+    root = Path(args.root); data_dir = root/'data'
+    with closing(sqlite3.connect((data_dir/'bot.sqlite3').resolve().as_uri()+'?mode=ro', uri=True)) as db:
+        roster = {str(r[0]).strip() for r in db.execute('SELECT player FROM stat_current_top100')}
+        players = {str(r[0]).strip() for r in db.execute('SELECT DISTINCT v.player FROM stat_views v '
+                   'JOIN stat_games g ON g.digest=v.digest WHERE g.expires_at>?', (time.time(),))}-roster
+    todo = pending(players, load(data_dir, time.time()), time.time(), args.max_age_hours*3600)
+    if args.dry_run:
+        print(json.dumps(dict(todo=len(todo), budget=args.max_seconds, limit=args.limit)))
         return 0
-
-    data_dir = root / 'data'
-    database = data_dir / 'bot.sqlite3'
-    db = sqlite3.connect('file:%s?mode=ro' % database, uri=True)
-    roster = {row[0] for row in db.execute('SELECT player FROM stat_current_top100')}
-    players = {row[0] for row in db.execute('SELECT DISTINCT player FROM stat_views')} - roster
-    db.close()
-
-    now = time.time()
-    known = _stored_ranks(data_dir, now)
-    age, saved_at = snapshot_state(data_dir)
-    stale = age is None or age > args.max_age_hours * 3600
-    todo = sorted(name for name in players
-                  if stale or name.strip() not in known
-                  or now - float(known[name.strip()][1]) > args.max_age_hours * 3600)
-    if args.limit:
-        todo = todo[:args.limit]
-    print('epoch=%.0f players=%d known=%d snapshot_age=%s todo=%d full=%s'
-          % (now, len(players), len(known),
-             'none' if age is None else '%.0fs' % age, len(todo), stale), flush=True)
-    if args.dry_run or not todo:
-        return 0
-
-    def work(name):
-        try:
-            started = time.time()
-            rank = parse_profile(fetch_profile(name), name, started)['rank']
-            return name, rank if isinstance(rank, int) and rank > 0 else None
-        except Exception:
-            return name, None
-
-    done = {}
-    started = time.time()
-    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        for index, (name, rank) in enumerate(pool.map(work, todo), 1):
-            if rank:
-                done[name] = rank
-            if index % 500 == 0:
-                print('fetched %d/%d ok=%d elapsed=%.0fs'
-                      % (index, len(todo), len(done), time.time() - started), flush=True)
-    full = {name: rank for name, (rank, _) in known.items()}
-    full.update(done)
-    if done:
-        try:
-            update(data_dir, done, time.time())
-        except (OSError, TypeError):
-            pass
-    if not done and not stale:
-        print('written=0 snapshot=%d unchanged' % len(full), flush=True)
-        return 0
-    snapshot = write_snapshot(data_dir, full, time.time() if stale else saved_at)
-    print('written=%d snapshot=%d elapsed=%.0fs' % (len(done), snapshot, time.time() - started), flush=True)
-    return 0
+    reason = guard(args.min_available_mb)
+    if reason:
+        precompute_state.write('rank-refresh', 'blocked', priority='P0', reason=reason, remaining=len(todo))
+        return 75
+    precompute_state.write('rank-refresh', 'running', priority='P0', total=len(todo))
+    def fetch(name):
+        started = time.time()
+        return parse_profile(fetch_profile(name), name, started)['rank']
+    result = run_batch(data_dir, todo, fetch, max_seconds=args.max_seconds,
+                       limit=args.limit, workers=args.workers,
+                       pressure=lambda: guard(args.min_available_mb))
+    precompute_state.write('rank-refresh', 'blocked' if result['remaining'] else 'idle',
+                           priority='P0', reason=result['reason'], remaining=result['remaining'],
+                           total=len(todo), seconds=result['seconds'], extra={'completed':result['done']})
+    print(json.dumps(result), flush=True)
+    return 75 if result['remaining'] else 0
 
 
 if __name__ == '__main__':

@@ -325,6 +325,9 @@ def winrate_get(database, data_dir, now, card_name=None, *, code=None, limit=Non
         other = item.get('payload') if payload_key == 'payload20' else item.get('payload20')
         if isinstance(other, dict) and isinstance(other.get('sections'), dict):
             payload = other
+    from .statistics_rank_scope import membership_matches
+    if not membership_matches(database, payload, now):
+        return None, int(code)
     if limit is not None:
         from .card_winrate import shrink
         payload = shrink(payload, limit)
@@ -333,6 +336,11 @@ def winrate_get(database, data_dir, now, card_name=None, *, code=None, limit=Non
 
 def winrate_put(database, code, payload, now, payload20=None):
     """写入胜率档案；payload 不能 JSON 序列化时静默跳过。"""
+    from .statistics_rank_scope import membership_matches
+    if not membership_matches(database, payload, now):
+        return False
+    if payload20 is not None and not membership_matches(database, payload20, now):
+        return False
     item = dict(version=VERSION, built_at=float(now), code=int(code), payload=payload)
     if payload20 is not None:
         item['payload20'] = payload20

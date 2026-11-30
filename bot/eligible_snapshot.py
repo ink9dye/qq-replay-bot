@@ -2,8 +2,7 @@
 
 口径不变：快照内容就是 eligible_views 一次真实输出（视角行、名册、分类修订、诊断计数），
 刷新任务直接调用原函数，不重写资格逻辑；查询条件仍按请求实时筛选。
-对手配对仍由原 _report_opponents 在请求里按需计算（要读 stat_views × stat_builds），
-这里不落它的派生结果，避免两套口径。
+对手配对由原 _report_opponents 生成并与紧凑事实一起保存，读取端按覆盖范围复用。
 只读副本，不写业务库：文件在 data/cache/eligible-views.sqlite3，
 删掉它（或让定时器停掉）即回到原路径。
 
@@ -14,8 +13,7 @@
   响应里带上数据时间；默认成品本身允许 8 小时，这里取 6 小时更保守；
 - 版本/范围/internal/分类修订/名册可用性/质量开关：不兼容就当作没有快照，绝不混用。
 
-名册成员、分类修订在刷新之间可能变化，这与“对局数据 10 分钟延迟”同属一个量级，
-读取端只按 expires_at 再做一次保留期过滤。
+读取端同时校验共用排名资格版本与口径锚点，并按 expires_at 过滤保留期。
 
 跨修订复用（v3）：每次导入新对局都会推进 stat_classification_state.revision（新构筑首次命名），
 这不是口径变化。所以命中判定不再要求 revision 完全相等，而是要求“变化只能由新增对局解释”：
@@ -233,6 +231,7 @@ def _anchors(db, now):
     因此 revision 增量一旦超过 rowid 增量，就说明有已有构筑被改名或清空（assign 改旧名字不插行）。
     """
     from .top100 import snapshot
+    from .statistics_rank_scope import membership_version
     roster = snapshot(db, now)
     revision = db.execute(
         'SELECT revision FROM stat_classification_state WHERE singleton=1').fetchone()[0]
@@ -240,7 +239,8 @@ def _anchors(db, now):
     exclusions = db.execute('SELECT COUNT(*) FROM stat_exclusions').fetchone()[0]
     members = tuple(sorted(str(m.get('player') or '') for m in roster.get('members') or ()))
     return dict(roster=roster, revision=int(revision or 0), builds_rowid=int(builds_rowid or 0),
-                exclusions=int(exclusions or 0), roster_members=members)
+                exclusions=int(exclusions or 0), roster_members=members,
+                rank_membership_version=membership_version(db, now))
 
 
 def _drift(meta, anchors, catalog):
@@ -263,6 +263,8 @@ def _drift(meta, anchors, catalog):
         return None                                  # 删档/排除判定变化
     if tuple(meta.get('roster_members') or ()) != anchors['roster_members']:
         return None                                  # 前 100 成员变化
+    if '200' in meta.get('scope', ()) and meta.get('rank_membership_version') != anchors['rank_membership_version']:
+        return None
     if catalog is None:
         return None
     if meta.get('catalog_revision') != catalog.get('revision'):
@@ -434,6 +436,8 @@ def report_basis(db, replay_root, now, filters, catalog):
         return None
     from .statistics_rank_scope import current
     scope = current()
+    if scope is not None:
+        scope['rank_membership_version'] = loaded['meta'].get('rank_membership_version')
     if scope is not None and (scope['own'], scope['opponent']) != ('100', '100'):
         scope['unknown'].update(loaded['meta'].get('rank_unknown', ()))
         scope['pending'].update(loaded['meta'].get('rank_pending', ()))
@@ -493,10 +497,11 @@ def _card_sets(db, rows):
 def build(db, replay_root, now, scope=DEFAULT_SCOPE, internal_only=False):
     """跑一次真实的 eligible_views 并组装快照；失败抛异常，不写盘。"""
     import time
-    from .statistics_rank_scope import population_scope
+    from .statistics_rank_scope import population_scope, membership_version
     from .top100 import eligible_views
 
     started = time.monotonic()
+    rank_version = membership_version(db, now)
     with population_scope(scope[0], scope[1]) as ranks:
         from .card_series import reference, annotate
         catalog = reference(db)
@@ -523,11 +528,14 @@ def build(db, replay_root, now, scope=DEFAULT_SCOPE, internal_only=False):
                 row[key] = annotation[key]
     roster, revision = _live_state(db, now)
     anchors = _anchors(db, now)
+    if '200' in scope and rank_version != anchors['rank_membership_version']:
+        raise ValueError('rank_membership_changed_during_build')
     diagnostics = dict(basis.get('diagnostics') or {})
     opponents = _opponents(db, rows, catalog)
     card_sets = _card_sets(db, rows) if scope == ('200', '200') and not internal_only else None
     meta = dict(built_at=float(now), scope=[scope[0], scope[1]],
                 internal_only=bool(internal_only), revision=revision,
+                rank_membership_version=anchors['rank_membership_version'],
                 builds_rowid=anchors['builds_rowid'], exclusions=anchors['exclusions'],
                 roster_members=list(anchors['roster_members']),
                 catalog_revision=catalog.get('revision'), catalog_status=catalog.get('status'),

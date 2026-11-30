@@ -58,6 +58,7 @@ def publish_cell_basis(matrix_path, matrix, groups, builds_rowid):
             archive.writestr('meta.json', json.dumps(dict(
                 version=VERSION, generated_at=matrix['generated_at'], stamp=stamp,
                 revision=matrix['classification_revision'], builds_rowid=builds_rowid,
+                rank_membership_version=matrix.get('rank_membership_version'),
                 rank_scope=matrix['rank_scope'])))
             for (row, column), samples in groups.items():
                 archive.writestr(_key(row, column), json.dumps(samples, ensure_ascii=False))
@@ -70,6 +71,9 @@ def _read_basis(data_dir, now, row, column, revision, builds_rowid):
     try:
         with ZipFile(matrix_path.with_suffix('.cells.zip')) as archive:
             meta = json.loads(archive.read('meta.json'))
+            from .statistics_rank_scope import membership_matches
+            if not membership_matches(data_dir / 'bot.sqlite3', meta, now):
+                return None
             # Same conservative revision allowance as the existing eligibility snapshot.
             if (meta['version'] != VERSION or revision is None
                     or not 0 <= revision - meta['revision'] <= builds_rowid - meta['builds_rowid']
@@ -209,6 +213,10 @@ def query(db, replay_root, now, row, column, first_player=None, internal_only=Fa
 
     path = None
     snapshot = None
+    from .statistics_rank_scope import membership_version
+    rank_version = membership_version(db, now) if ranges and '200' in ranges else None
+    if rank_version is not None and rank_scope() is not None:
+        rank_scope()['rank_membership_version'] = rank_version
     if data_dir is not None and ranges is not None:
         data_dir = Path(data_dir)
         revision_row = db.execute(
@@ -221,7 +229,7 @@ def query(db, replay_root, now, row, column, first_player=None, internal_only=Fa
                 snapshot = None
         if require_basis and snapshot is None:
             return None
-        key = _key(VERSION, ranges, row, column, first_player, internal_only,
+        key = _key(VERSION, ranges, rank_version, row, column, first_player, internal_only,
                    str(ratio.normalize()), limit,
                    (snapshot[0]['stamp'],) if snapshot else (None, revision))
         path = data_dir / 'query-cache' / 'matrix-cell' / (key + '.json')
@@ -308,6 +316,7 @@ def query(db, replay_root, now, row, column, first_player=None, internal_only=Fa
     if total_cards > len(shown):
         notes.append('共 %d 张达到门槛，只显示前 %d 张。' % (total_cards, len(shown)))
     payload = dict(
+        rank_membership_version=rank_version,
         version=VERSION, row=row, column=column,
         filters=dict(first='all' if first_player is None else ('first' if first_player else 'second'),
                      internal=bool(internal_only), threshold=str(ratio)),

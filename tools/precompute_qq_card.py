@@ -191,12 +191,15 @@ def winrate(args, database, data_dir):
         now = time.time()
         # 档案含 payload20（安卓 limit=20 用）且未过期即跳过；缺 payload20 时补算。
         item = qq_card_cache._load_winrate(qq_card_cache.winrate_path(database, code))
+        from bot.statistics_rank_scope import membership_matches
         if item is not None and not args.force:
             built = item.get('built_at')
             if (item.get('version') == qq_card_cache.VERSION
                     and isinstance(item.get('payload20'), dict)
                     and isinstance(item.get('payload'), dict)
                     and item['payload'].get('schema') == 3
+                    and membership_matches(database, item['payload'], now)
+                    and membership_matches(database, item['payload20'], now)
                     and isinstance(item['payload20'].get('sections'), dict)
                     and isinstance(built, (int, float))
                     and 0 <= now - float(built) <= qq_card_cache.WINRATE_MAX_AGE):
@@ -215,13 +218,7 @@ def winrate(args, database, data_dir):
             emit('winrate_error', code=code, error=type(exc).__name__)
             gc.collect()
             continue
-        item_out = dict(version=qq_card_cache.VERSION, built_at=float(now),
-                        code=int(code), payload=payload5, payload20=payload20)
-        try:
-            qq_card_cache._atomic_gzip(qq_card_cache.winrate_path(database, code), item_out)
-            ok = True
-        except (OSError, TypeError, ValueError):
-            ok = False
+        ok = qq_card_cache.winrate_put(database, code, payload5, now, payload20=payload20)
         done += 1
         path = qq_card_cache.winrate_path(database, code)
         emit('winrate_ok', code=code, seconds=round(time.monotonic() - card_started, 2),

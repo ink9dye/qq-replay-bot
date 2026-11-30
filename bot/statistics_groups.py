@@ -13,8 +13,27 @@ def deck_candidates(db, root, now, args):
         raise ValueError('卡组名称最多128字。')
     recording = args.get('page', ['cards'])[0] == 'recordings'
     with population_scope(*ranges) as scope:
-        basis, rows, *_ = snapshot(db, root, now, with_facts=False,
-                                  include_opponents=True, annotate_series=False)
+        basis = None
+        if not recording:
+            from .eligible_snapshot import report_basis, resource_state, ResourceBusy
+            from .card_statistics import Filters
+            from .card_series import reference
+            from .statistics_card_report import _report_opponents
+            catalog = reference(db)
+            basis = report_basis(db, root, now, Filters(), catalog)
+        if basis is None:
+            if not recording:
+                reason = resource_state('request')
+                if reason:
+                    raise ResourceBusy(reason)
+            basis, rows, *_ = snapshot(db, root, now, with_facts=False,
+                                      include_opponents=True, annotate_series=False)
+        else:
+            rows = [dict(row) for row in basis['views']]
+            opponents = _report_opponents(db, rows, catalog, Filters(), basis.get('opponents'))
+            for row in rows:
+                others = [other for other in opponents.get(row['digest'], ()) if other['player'] != row['player']]
+                row['opponent_deck_type'] = others[0]['deck_type'] if len(others) == 1 else None
         if recording:
             decorate(db, rows, root, now, identity=basis.get('identity'),
                      alive=basis.get('source_alive'))
@@ -25,7 +44,8 @@ def deck_candidates(db, root, now, args):
             for key, name in (('deck', own), ('opponent', other)):
                 if name and term.casefold() in name.casefold():
                     names[key].add(name)
-    return dict(version=1, **{key: sorted(values) for key, values in names.items()},
+    return dict(version=1, rank_membership_version=scope.get('rank_membership_version'),
+                **{key: sorted(values) for key, values in names.items()},
                 self_range=ranges[0], opponent_range=ranges[1],
                 complete=not scope['unknown'], pending_rank_players=len(scope['pending']))
 

@@ -111,8 +111,13 @@ def rebuild_guard():
 
 def artifact_age(path):
     try:
+        if '200' in path.stem.split('-'):
+            from bot.statistics_rank_scope import membership_matches
+            item = json.loads(path.read_text(encoding='utf-8'))
+            if not membership_matches(path.parent.parent / 'bot.sqlite3', json.loads(item['body'])):
+                return None
         return time.time() - path.stat().st_mtime
-    except OSError:
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
@@ -155,6 +160,10 @@ def compute_matrix(db, replay_root, own, opponent, cell_groups=None):
 
 
 def write_atomic(path, own, opponent, body, saved):
+    if '200' in (own, opponent):
+        from bot.statistics_rank_scope import membership_matches
+        if not membership_matches(path.parent.parent / 'bot.sqlite3', json.loads(body)):
+            raise OSError('rank_membership_changed_during_build')
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.json.tmp')
     temporary.write_text(json.dumps(dict(version=1, own=own, opponent=opponent,
@@ -287,10 +296,7 @@ def main():
             scope_name = '%s-%s' % scope + card_suffix
             path = cache_dir / ('card-report-%s.json' % scope_name)
             if scope in HEAVY_SCOPES and not args.force:
-                try:
-                    age = time.time() - path.stat().st_mtime
-                except OSError:
-                    age = None
+                age = artifact_age(path)
                 if age is not None and age < args.heavy_interval:
                     log(log_path, 'skip_heavy age=%ds scope=%s-%s' % (age, own, opponent))
                     continue
@@ -332,10 +338,7 @@ def main():
             scope = (own, opponent)
             path = cache_dir / ('matrix-%s-%s.json' % scope)
             if not args.force:
-                try:
-                    age = time.time() - path.stat().st_mtime
-                except OSError:
-                    age = None
+                age = artifact_age(path)
                 if age is not None and age < args.matrix_interval:
                     log(log_path, 'skip_matrix age=%ds scope=%s-%s' % (age, own, opponent))
                     continue

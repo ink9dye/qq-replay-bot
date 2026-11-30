@@ -172,6 +172,8 @@
 - LF SHA16：`card_winrate 3444e0df5ccb3083`（其余同前：`qq_card_cache d41549d6de02ac1a`、`service 6f4be286310ac236`、`statistics_portal 01ed2667d627ae74`、`build_card_winrate_all 234bd883af208aa6`、`precompute_qq_card c7ced2a535b925fd`）。
 - 回滚：恢复 `data/config-backups/winrate-shared-20261130-1110/` 里的上一版 `card_winrate.py`，`chown ygo:ygo`，经批准仅重启 QQ。
 
+QQ胜率底座、档案及网页/API复用还须匹配共用排名资格身份；schema保持不变，详情与调度统一见[预存调度§9](PRECOMPUTE_SCHEDULING_20261130.md#9-排名资格与所有预存的共用版本)。
+
 ## 网页统计的反向胜率与差值（2026-11-30）
 
 维护者要求卡片统计整表新增两列，并确认增加“使用后”标准。起手中对比起手无，抽到后对比未抽到，使用后对比未使用；投入后保留原口径，两列显示—。差值是当前胜率减反向胜率，单位pp；下拉排序及点击差值表头按差值降序，无比较样本置尾，差值相同按小局数及卡号稳定排列。CSV附other_rate（0–1）和difference_pp。

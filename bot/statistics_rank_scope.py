@@ -6,12 +6,49 @@ from threading import Lock
 from pathlib import Path
 import json
 import time
+import hashlib
+import sqlite3
+from contextlib import closing
 from .arena_profile import fetch_profile,parse_profile
 from .statistics_rank_cache import load as rank_cache_load,update as rank_cache_update
 
 _CURRENT=ContextVar('card_side_population',default=None)
 _POOL=ThreadPoolExecutor(max_workers=4,thread_name_prefix='statistics-rank')
 _LOCK=Lock();_CACHE={};_PENDING={};_RETRY={}
+RANK_MAX_AGE = 6 * 3600
+
+
+def membership_version(database, now=None):
+    """One shared eligibility identity; timestamps and within-range moves do not change it."""
+    now = time.time() if now is None else float(now)
+    if isinstance(database, sqlite3.Connection):
+        db = database
+        data_dir = _data_dir(db)
+        members = sorted(str(r[0]).strip() for r in db.execute('SELECT player FROM stat_current_top100'))
+    else:
+        database = Path(database)
+        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+            members = sorted(str(r[0]).strip() for r in db.execute('SELECT player FROM stat_current_top100'))
+        data_dir = database.parent
+    ranks = _stored_ranks(data_dir, now, max_age=RANK_MAX_AGE)
+    top200 = sorted(set(members) | {name for name, (rank, _) in ranks.items() if 0 < rank <= 200})
+    return hashlib.sha256(json.dumps([members, top200], ensure_ascii=False).encode()).hexdigest()
+
+
+def membership_matches(database, payload, now=None):
+    try:
+        return bool(isinstance(payload, dict) and payload.get('rank_membership_version')
+                    == membership_version(database, now))
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return False
+
+
+def ranked_key(key):
+    from urllib.parse import parse_qs
+    if not key or len(key) < 2 or key[0] == 'deck-detail' or not isinstance(key[1], str):
+        return False
+    args = parse_qs(key[1])
+    return any(args.get(field) == ['200'] for field in ('self_range', 'opponent_range'))
 
 
 def parse_ranges(args):
@@ -40,7 +77,7 @@ def _data_dir(db):
 def _stored_ranks(data_dir,now,max_age=14*86400):
     """两处名次快照，只读：
     1) statistics-rank-cache.json（dashboard/命名/采集都在写，可能被迟到的请求整份改写）；
-    2) rank-scope-index.json（tools/backfill_rank_cache.py 一次性落盘，只有它写，不会被改写）。
+    2) rank-scope-index.json（旧版索引，仅在有效年龄内兼容读取；新刷新任务不再重复写它）。
     max_age 默认 14 天（与对局保留/统计窗口一致）；超期快照不认。
     """
     if data_dir is None:return {}
@@ -87,14 +124,16 @@ def investment_scope():
 def scoped_query(ranges,call):
     with population_scope(*ranges) as scope:
         result=call()
+        if '200' in ranges:
+            result['rank_membership_version'] = scope.get('rank_membership_version')
         result['range_filter_version']=1
         result['rank_scope']=dict(self_range=scope['own'],opponent_range=scope['opponent'],
             unknown_rank_players=len(scope['unknown']),pending_rank_players=len(scope['pending']),
-            complete=not scope['unknown'],rank_source='official_top100_and_per_player',rank_max_age_seconds=120)
+            complete=not scope['unknown'],rank_source='official_top100_and_per_player',rank_max_age_seconds=RANK_MAX_AGE)
         return result
 
 
-def ranks_for(players,now):
+def ranks_for(players,now,*,max_age=120):
     """Bounded queued lookups, at most one second waiting; fail closed, no disk."""
     now=time.time()  # Profile freshness uses the actual clock, not replay timestamps.
     with _LOCK:
@@ -105,11 +144,13 @@ def ranks_for(players,now):
                 payload=future.result()
                 if isinstance(payload,list):payload=payload[0] if len(payload)==1 else None
                 if not isinstance(payload,dict):raise ValueError()
-                _CACHE[name]=(parse_profile(payload,name,started)['rank'],started)
+                rank = parse_profile(payload,name,started)['rank']
+                if _CACHE.get(name, (None, 0))[1] <= started:
+                    _CACHE[name]=(rank,started)
                 _RETRY[name]=now+120
             except Exception:_CACHE.pop(name,None);_RETRY[name]=now+60
         for name in list(_CACHE):
-            if not 0<=now-_CACHE[name][1]<120:del _CACHE[name]
+            if not 0<=now-_CACHE[name][1]<max_age:del _CACHE[name]
         for name in list(_RETRY):
             if now-_RETRY[name]>600:del _RETRY[name]
         futures=[]
@@ -134,7 +175,10 @@ def ranks_for(players,now):
                     if isinstance(payload,list):payload=payload[0] if len(payload)==1 else None
                     if not isinstance(payload,dict):raise ValueError()
                     rank=parse_profile(payload,name,started)['rank']
-                    if 0<=time.time()-started<120:_CACHE[name]=(rank,started);result[name]=rank
+                    if 0<=time.time()-started<max_age:
+                        if _CACHE.get(name,(None,0))[1] <= started:
+                            _CACHE[name]=(rank,started)
+                        result[name]=_CACHE[name][0]
                 except Exception:_RETRY[name]=now+60
     return result
 
@@ -154,24 +198,25 @@ def filter_rows(db,rows,state,now,*,pairs=None):
     data_dir=_data_dir(db)
     # 磁盘缓存的新鲜度按实际时钟算：查询的 now 可能是排队前的旧时刻。
     wall=time.time()
-    stored=_stored_ranks(data_dir,wall) if candidates else {}
+    stored=_stored_ranks(data_dir,wall,max_age=RANK_MAX_AGE) if candidates else {}
     if stored:
         # 已有名次先喂内存缓存，只有真正缺的才排进官方接口队列。
         # 已存在但已过期的条目必须刷新时间戳，否则会被 ranks_for 清掉后整轮变成未知。
         with _LOCK:
             for name in candidates:
                 hit=stored.get(name.strip())
-                if hit is None or 0>=hit[0]:continue
+                if hit is None:continue
                 cached=_CACHE.get(name)
-                if cached is None or wall-cached[1]>=120:_CACHE[name]=(hit[0],wall)
-    extra=ranks_for(candidates,now) if candidates else {}
+                if cached is None or cached[0] != hit[0] or cached[1] < hit[1]:_CACHE[name]=(hit[0],hit[1])
+    extra=ranks_for(candidates,now,max_age=RANK_MAX_AGE) if candidates else {}
     if extra and data_dir is not None:
         # 新查到的名次写回磁盘，下一次请求就不必再查。
-        fresh={name:rank for name,rank in extra.items() if 0<rank and name.strip() not in stored}
+        fresh={name:rank for name,rank in extra.items() if rank>=0 and name.strip() not in stored}
         if fresh:
             try:rank_cache_update(data_dir,fresh,wall)
             except (OSError,TypeError):pass
     scope['unknown'].update(candidates-extra.keys())
+    scope['rank_membership_version'] = membership_version(db, now)
     with _LOCK:scope['pending'].update(candidates&_PENDING.keys())
     def accept(name,choice):
         if choice=='all':return True

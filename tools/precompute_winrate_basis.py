@@ -84,21 +84,27 @@ def main():
     if reason:
         emit('basis_skip', reason=reason, available_mb=available_mb(),
              psi=round(io_pressure(), 2), load=load_average())
-        return 1
+        from bot import precompute_state
+        precompute_state.write('qq-winrate-basis', 'blocked', priority='P0', reason=reason)
+        return 75
     from bot import qq_winrate_basis
     database = args.database
     started = time.monotonic()
+    from bot import precompute_state
+    precompute_state.write('qq-winrate-basis', 'running', priority='P0')
     try:
         payload = qq_winrate_basis.build(database, Path(database).parent / 'replays', time.time())
         target = qq_winrate_basis.publish(database, payload, target=args.output)
     except Exception as exc:
         emit('basis_error', error=type(exc).__name__, detail=str(exc)[:120],
              seconds=round(time.monotonic() - started, 2))
-        return 1
+        precompute_state.write('qq-winrate-basis', 'blocked', priority='P0', reason=type(exc).__name__)
+        return 75
     emit('basis_ok', seconds=round(time.monotonic() - started, 2),
          views=payload['meta']['views'], popular=payload['meta']['popular'],
          bytes=target.stat().st_size if target.is_file() else None,
          available_mb=available_mb(), psi=round(io_pressure(), 2))
+    precompute_state.write('qq-winrate-basis', 'idle', priority='P0', seconds=time.monotonic()-started)
     return 0
 
 

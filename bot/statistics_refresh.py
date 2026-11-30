@@ -29,6 +29,7 @@ class QueryTimeout(RuntimeError):
 
 class QueryRefresh:
     def __init__(self, database):
+        self.database = Path(database)
         self.directory=Path(database).parent/'query-cache'/'last-success'
         self.log=Path(database).parent/'logs'/'statistics-query-timings.jsonl'
         self.lock=threading.Lock();self.items=OrderedDict();self.pending={};self.errors=OrderedDict()
@@ -118,6 +119,11 @@ class QueryRefresh:
             if item is None:
                 item=self._read(key)
                 if item:self._remember(key,item)
+            if item:
+                from .statistics_rank_scope import ranked_key, membership_matches
+                if ranked_key(key) and not membership_matches(self.database, json.loads(item['result'][2])):
+                    self.items.pop(key, None)
+                    item = None
             age=now-item['saved'] if item else MAX_AGE+1
             if item and 0<=age<=ttl and (candidate or (stamp is not None and item['stamp']==stamp)):
                 self.items.move_to_end(key)
@@ -216,6 +222,11 @@ class QueryRefresh:
                 if started - enqueued >= JOB_TIMEOUT_SECONDS:
                     raise QueryTimeout('queued_timeout')
                 stamp=version();result=compute();status=result[0]
+                if status == 200:
+                    from .statistics_rank_scope import ranked_key, membership_matches
+                    if ranked_key(key) and not membership_matches(self.database, json.loads(result[2])):
+                        from .eligible_snapshot import ResourceBusy
+                        raise ResourceBusy('rank_membership_changed')
                 if status==200 and len(result[2])<=MAX_BYTES//2 and isinstance(json.loads(result[2]),dict):
                     outcome = 'result'
                     item=dict(saved=time.time(),stamp=stamp,result=result,size=len(result[2]),job_id=job_id)
