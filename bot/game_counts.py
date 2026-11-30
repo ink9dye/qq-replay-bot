@@ -11,7 +11,7 @@ from retention_policy import RETENTION_SECONDS
 TZ=timezone(timedelta(hours=8))
 BASE='''WITH games AS (
  SELECT digest, MIN(COALESCE(saved_at,recorded_at)) AS received_at
- FROM replays WHERE recorded_at>=? AND recorded_at<=? GROUP BY digest
+ FROM replays NOT INDEXED WHERE recorded_at>=? AND recorded_at<=? GROUP BY digest
 ) '''
 
 
@@ -19,7 +19,7 @@ def game_digests(views):
     return {row['digest'] for row in views}
 
 
-def ranked_counts(db, data_dir, now, midnight, limit, internal):
+def ranked_counts(db, data_dir, now, midnight, limit, internal, *, snapshot_only=False):
     from .statistics_rank_scope import population_scope
     from .top100 import eligible_views
 
@@ -27,20 +27,36 @@ def ranked_counts(db, data_dir, now, midnight, limit, internal):
     rank_range = str(limit)
     opponent_range = rank_range if internal else 'all'
     with population_scope(rank_range, opponent_range, track_unresolved_games=limit == 200) as scope:
-        basis = eligible_views(db, Path(data_dir) / 'replays', now,
-                               annotate_series=False, with_diagnostics=False)
+        if snapshot_only:
+            from .eligible_snapshot import report_basis
+            from .card_statistics import Filters
+            from .card_series import reference
+            from .statistics_rank_scope import membership_version
+            version = membership_version(db, now)
+            basis = report_basis(db, Path(data_dir) / 'replays', now, Filters(), reference(db))
+            if basis is None or version != membership_version(db, now):
+                raise ValueError('eligible snapshot unavailable or membership changed')
+        else:
+            basis = eligible_views(db, Path(data_dir) / 'replays', now,
+                                   annotate_series=False, with_diagnostics=False)
     roster = basis['roster']
     if limit == 100 and not roster['available']:
         raise ValueError('top100 roster unavailable')
     views = basis['views']
     digests = game_digests(views)
-    today = sum(digest in digests and midnight <= received <= now
+    # Device status asks only for the precomputed population size. Do not scan
+    # the replay table again for a today figure that this mode never displays.
+    today = None if snapshot_only else sum(digest in digests and midnight <= received <= now
                 for digest, received in db.execute(
                     BASE + 'SELECT digest,received_at FROM games',
                     (now - RETENTION_SECONDS, now)))
-    return dict(count=len(digests), views=len(views), today=today,
+    result = dict(count=len(digests), views=len(views), today=today,
                 unknown=len(scope['unresolved_games'] - digests) if limit == 200 else 0,
                 roster_stale=limit == 100 and roster['stale'])
+    if snapshot_only:
+        result.update(at=basis['snapshot']['built_at'], snapshot=basis['snapshot'],
+                      rank_membership_version=version)
+    return result
 
 
 class GameCounter:
@@ -48,20 +64,28 @@ class GameCounter:
         self.database=Path(database);self.data_dir=Path(data_dir);self.clock=clock
         self._lock=threading.Lock();self._cache=OrderedDict()
 
-    def query(self,keyword='',limit=None,internal=False):
+    def query(self,keyword='',limit=None,internal=False,*,snapshot_only=False):
+        if snapshot_only and (keyword or limit != 200 or not internal):
+            raise ValueError('snapshot counts require unfiltered 200/200 scope')
         now=float(self.clock())
         midnight=datetime.fromtimestamp(now,TZ).replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
-        key=(keyword,limit,internal,midnight)
+        key=(keyword,limit,internal,midnight,snapshot_only)
         with self._lock:
             hit=self._cache.get(key)
-            if hit and 0<=now-hit[0]<30:return hit[1]
+            if hit and 0<=now-hit[0]<30:
+                if not snapshot_only:return hit[1]
+                from .eligible_snapshot import MAX_AGE
+                from .statistics_rank_scope import membership_matches
+                if 0<=now-hit[1]['at']<=MAX_AGE and membership_matches(self.database,hit[1],now):
+                    return hit[1]
             with closing(sqlite3.connect(self.database.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
                 db.execute('PRAGMA cache_size=-2048')
-                deadline=time.monotonic()+(60 if limit is not None else 3)
+                deadline=time.monotonic()+(60 if limit is not None and not snapshot_only else 3)
                 db.set_progress_handler(lambda:int(time.monotonic()>deadline),10000)
                 db.execute('BEGIN')
                 if limit is not None:
-                    result = ranked_counts(db, self.data_dir, now, midnight, limit, internal)
+                    result = ranked_counts(db, self.data_dir, now, midnight, limit, internal,
+                                           snapshot_only=snapshot_only)
                 else:
                     params=[now-RETENTION_SECONDS,now,midnight,now]
                     tail=''
@@ -74,7 +98,8 @@ class GameCounter:
                         BASE+'SELECT COUNT(*),COALESCE(SUM(received_at>=? AND received_at<=?),0) FROM games'+tail,
                         params).fetchone()
                     result=dict(count=count,today=today,unknown=0)
-                result.update(at=now,keyword=keyword,limit=limit,internal=internal)
+                result.setdefault('at',now)
+                result.update(keyword=keyword,limit=limit,internal=internal)
             self._cache[key]=(now,result);self._cache.move_to_end(key)
             while len(self._cache)>16:self._cache.popitem(last=False)
             return result

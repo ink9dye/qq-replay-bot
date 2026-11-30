@@ -78,7 +78,21 @@ def game_details(database, games, limit=9):
     return result
 
 
-def format_status(snapshot, games, capture, now, activity=None):
+def recording_counts(service):
+    """Reuse the existing counter; device status must never build ranked facts."""
+    from .game_counts import GameCounter
+    counter=getattr(service,'_game_counter',None)
+    if counter is None:
+        counter=GameCounter(service.store.path,service.data_dir,service.clock)
+        service._game_counter=counter
+    results=[]
+    for options in ({},dict(limit=200,internal=True,snapshot_only=True)):
+        try:results.append(counter.query(**options))
+        except (sqlite3.Error,OSError,ValueError):results.append(None)
+    return results
+
+
+def format_status(snapshot, games, capture, now, activity=None, counts=None):
     fresh=snapshot.get('remote_ok',False)
     workers=[w for w in snapshot.get('workers',[]) if w.get('online')]
     offline=len([w for w in snapshot.get('workers',[]) if not w.get('online')])
@@ -89,6 +103,16 @@ def format_status(snapshot, games, capture, now, activity=None):
     total=str(summary.get('active',0)+local) if fresh and local is not None else '未知'
     lines=['观战设备｜'+stamp(now)+' 北京时间',f'正在观战：{total} 个房间',
            f'等待观战：{waiting} 个房间','']
+    if counts is not None:
+        saved,ranked=counts
+        lines.append(f"已存录像：{saved['count']} 局" if saved is not None else '已存录像：暂不可用')
+        lines.append(f"其中前200内战：{ranked['count']} 局（已核验）" if ranked is not None
+                     else '其中前200内战：暂不可用（资格预存待刷新）')
+        lines.append('按录像指纹去重，一局只计一次；仅当前保留28天，非累计。')
+        lines.append('前200内战要求双方当前名次均为1–200；未知/待定不计。')
+        if saved is not None:lines.append('总数核验：'+stamp(saved['at']))
+        if ranked is not None:lines.append('内战预存：'+stamp(ranked['at'])+'（刷新前新录像尚未计入）')
+        lines.append('')
     if fresh:
         lines.append(f'在线设备：{len(workers)} 台（使用 / 客户端容量）'+(f'，另有 {offline} 台离线' if offline else ''))
         groups={row['ip']:row for row in snapshot.get('ips',[])}
@@ -149,4 +173,5 @@ def device_message(service):
     except (OSError,ValueError):capture={}
     stored=(activity or {}).get('games') or []
     games=recent_games(service.data_dir,snapshot.get('recordings',[]),stored)
-    return format_status(snapshot,game_details(service.store.path,games),capture,float(service.clock()),activity)
+    return format_status(snapshot,game_details(service.store.path,games),capture,float(service.clock()),
+                         activity,recording_counts(service))

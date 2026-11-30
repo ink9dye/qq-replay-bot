@@ -303,6 +303,9 @@ class BotService:
         self.roles = normalize_roles(roles)
         self._started_at = time.time()
         self.config = config
+        from .statistics_quality import enable as enable_quality_filter
+        quality = (config.get('statistics') or {}).get('quality_filter') or {}
+        enable_quality_filter(bool(quality.get('enabled')))
         self.root = Path(root)
         self.data_dir = Path(config.get("data_dir") or (self.root / "data"))
         self.data_dir.mkdir(parents=True, exist_ok=True)
