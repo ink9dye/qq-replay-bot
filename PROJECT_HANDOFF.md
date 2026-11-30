@@ -13,6 +13,20 @@
 
 ## 最近改动
 
+### 2026-11-30 14:00 卡报快照刷新与阻塞保护
+
+- 按维护者授权修改、部署、上传 master；仅重启 Web。修复快照状态缺字段与刷新兼容性校验，重报表单槽/独立锁、轻查询独立有界队列，保留双方排除60、同条件合并与按需落盘；详见现行网页观测专题。
+- 验证：相关后端15项、新前端状态2项及语法通过；旧JS夹具5项在生产基线同样失败。一次HTTP验收五类条件均200、资格及事实快照均命中、重复条件复用落盘结果；默认全卡首次仍约30秒。三服务active、健康200；后台自然刷新待观测。
+- 回滚：`data/config-backups/report-reuse-20261130-140055/` 七文件恢复后仅重启Web。LF SHA16：portal `fc7d9423925896d5`、refresh `f581b43679fa3988`、eligible `c5347835428a4d05`。额度周已用32%；维护者再次要求不反复跑用例，已补AGENTS，后续引用已通过结果。
+
+
+### 2026-11-30 13:45 卡片统计“排除60”改为显示上也剔除60卡组
+
+- 维护者反馈网页“排除60卡组”像失效。核查：服务端 `deck_matches(no60)` 正常，13:10:48 一次对手侧 `opponent_no60=1` 的卡报请求已算完（458 局/29 行）；失效感来自前端——已选中的 `60…` 卡组仍留在 chips 和结果摘要（`summary()` 直接拼 `filters.opponent`），13:30 前后带筛选查询又因共用查询锁排队 401 秒后 503。
+- 改动仅前端：`deckFilter` 增加 `onExclude` 钩子，`deckBatch` 在开启排除60时从已选集合移除 `60` 开头名字并重绘；`summary()` 显示时剔除被排除的 60 名字；卡片统计页脚本版本升到 `20261130no60`。统计口径、取数、缓存未改。
+- 验证：两 JS `node --check`（v24.21.0）通过；线上 8788 静态资源与页面版本引用已确认为新内容；8787/8788 健康 200，三服务 active；未重启任何服务。浏览器需 Ctrl+F5（或重开页面）加载新脚本。
+- LF SHA16：`statistics_autocomplete 0aa111a8a6c76f4d`、`statistics_cards_report af448f1a69a1dc24`、`statistics_cards_report.html c770d9f6ade931d6`；备份 `data/config-backups/no60-display-20261130-1344/`。回滚恢复三文件即可，无需重启。
+
 ### 2026-11-30 11:31 线上成果同步 GitHub 与单卡胜率标题
 
 - 维护者确认全部线上改动有用并授权上传 GitHub `master`；以线上最新文件整理源码、部署配置及现行文档，不含数据、备份、凭据与安卓代码。
@@ -74,17 +88,3 @@
 - 前200卡号清单扩到 937（top_codes 401 + 新增 536）；按维护者要求改为全自动增量：每 2 小时 :23 起跑、单批 15 分钟，锁忙或资源守卫触发时进入等待（退出 75，3 分钟后自动重试），到预算同样等待下一批，完成后停止。首批升级 4 张常用卡（42141493/10045474/97268402/23434538）；drop-in `50-2300.conf` + `91-auto.conf`，备份 `winrate-auto-20261130-000421`。
 - 预存调度统一规格：三态（就绪/运行/阻塞）+ P0–P2 优先级 + 指数退避 + `data/cache/precompute-state/` 状态账本；QQ 卡胜率 P1（Nice 10 / IO 6，3→30 分钟）、锁忙由 `precompute_lock.py` 写 `blocked/batch_lock_busy`（00:23 实测自动等待）、卡片快照 P0 已接入。定时任务已切到 `tools/build_card_winrate_all.py` 批量构建器（预载构筑+分块 facts+复用摘要）；灰流丽/决斗者之力完整 payload 与 collect 逐字段 **0 差异**，单卡 42–77 秒、3 张 203 秒，热门优先、跳过 24h 内 schema2，按增量批次跑。详见 `docs/topics/PRECOMPUTE_SCHEDULING_20261130.md`。
 - 预存统一改为增量分批，已写进 `AGENTS.md` §3.3.1（维护者 2026-11-30 确认）：所有预存/预计算有空跑一批、忙或到预算即停，不追求一次性全量。
-
-### 2026-11-29 23:15 卡报预计算改为暂停等待+重试（跳过丢活修复）
-
-- 页面默认 min10 成品 11-28 20:09 后每轮 2 小时预计算都被守卫跳过（00:08/02:14/08:08 io、18:11 load、20:08 mem、22:08 load），TTL 8h 过期后默认查询走实时；22:24 实时计算又因资格快照前 100 成员漂移被拒、回退全量源扫描 426s 超 300s 预算 → 503。旧实现 min10 被守卫挡下即无条件退出 0，一轮错过等 2 小时。
-- 改法：precompute_card_report.py 所有「守卫/暂停/锁/错误」退出码 0→75；min10 与 200:200 同享「成品过期按请求端阈值放行」；主/force 两 unit 加 90-retry drop-in（flock -w 600 -E 75、Restart=on-failure、RestartSec=120s、StartLimitIntervalSec=0），同 unit 不并行、新 tick 自动合并顶替，与 deck-pie 75-wait-retry 同模式；force 纳入 batch.lock 单槽。
-- 验证：服务器 py_compile、systemd-analyze verify 通过；23:01 启动后等锁 22s、guard_override 放行 200:200（361s 落盘），min10/矩阵因 io 78/load 4.6 退 75 进 auto-restart 每 2 分钟重试；min10 待后续轮次落盘。
-- LF SHA16 `e1fc17fc962ff674`；备份 `/opt/ygobot/data/config-backups/card-report-defer-20261129-2325/`；回滚恢复工具原件、删除两个 90-retry*.conf、daemon-reload。未重启业务服务。详见 [网页观测专题](docs/topics/WEB_PERF_OBSERVATION_20261112.md)。
-
-### 2026-11-29 22:14 当月历史翻页上限 8→16 页上线
-
-- 维护者批准仅重启 QQ。WL无泪 11 月 461 局超过 8 页/400 局上限，触发“未能完整取得历史”；线上 trace `fdb54bb0bdad` 第 1–8 页全部成功、没有第 9 页。
-- 线上部署文件实测 4.5 秒返回 489 局、胜率 64.62%、分数 1596.35、排名 9；本机旧上限复现原报错、新上限完整返回；461 局与月初边界用例、`py_compile` 通过。仅重启 `ygo-qq`（PID 1042470 → 1521458），NapCat 在线，健康 200。
-- LF SHA16 `84d53eaf6ada9d49`；备份 `/opt/ygobot/data/config-backups/monthly-cap-20261129-221439`，回滚恢复该文件后经批准仅重启 QQ。证据 `.tmp-ops/monthly-history-cap-20261129/`。
-

@@ -6153,3 +6153,17 @@ QQ继续NapCat，SnowLuma仅备用，未批准迁移；不花钱、不操作认�
 - LF SHA16：statistics_portal `5e913b714c2d9c5d`、statistics_report_intermediate `13e7717d99973b25`、query_core `e30f92d7e312f19e`、qq_profile_cache `e9845d190e44570f`、statistics_build_detail `a65e5fccca779eeb`。发布包、生产原件与摘要见 `.tmp-ops/shared-queries-20261128/`。
 
 
+
+
+### 2026-11-29 23:15 卡报预计算改为暂停等待+重试（跳过丢活修复）
+
+- 页面默认 min10 成品 11-28 20:09 后每轮 2 小时预计算都被守卫跳过（00:08/02:14/08:08 io、18:11 load、20:08 mem、22:08 load），TTL 8h 过期后默认查询走实时；22:24 实时计算又因资格快照前 100 成员漂移被拒、回退全量源扫描 426s 超 300s 预算 → 503。旧实现 min10 被守卫挡下即无条件退出 0，一轮错过等 2 小时。
+- 改法：precompute_card_report.py 所有「守卫/暂停/锁/错误」退出码 0→75；min10 与 200:200 同享「成品过期按请求端阈值放行」；主/force 两 unit 加 90-retry drop-in（flock -w 600 -E 75、Restart=on-failure、RestartSec=120s、StartLimitIntervalSec=0），同 unit 不并行、新 tick 自动合并顶替，与 deck-pie 75-wait-retry 同模式；force 纳入 batch.lock 单槽。
+- 验证：服务器 py_compile、systemd-analyze verify 通过；23:01 启动后等锁 22s、guard_override 放行 200:200（361s 落盘），min10/矩阵因 io 78/load 4.6 退 75 进 auto-restart 每 2 分钟重试；min10 待后续轮次落盘。
+- LF SHA16 `e1fc17fc962ff674`；备份 `/opt/ygobot/data/config-backups/card-report-defer-20261129-2325/`；回滚恢复工具原件、删除两个 90-retry*.conf、daemon-reload。未重启业务服务。详见 [网页观测专题](docs/topics/WEB_PERF_OBSERVATION_20261112.md)。
+
+### 2026-11-29 22:14 当月历史翻页上限 8→16 页上线
+
+- 维护者批准仅重启 QQ。WL无泪 11 月 461 局超过 8 页/400 局上限，触发“未能完整取得历史”；线上 trace `fdb54bb0bdad` 第 1–8 页全部成功、没有第 9 页。
+- 线上部署文件实测 4.5 秒返回 489 局、胜率 64.62%、分数 1596.35、排名 9；本机旧上限复现原报错、新上限完整返回；461 局与月初边界用例、`py_compile` 通过。仅重启 `ygo-qq`（PID 1042470 → 1521458），NapCat 在线，健康 200。
+- LF SHA16 `84d53eaf6ada9d49`；备份 `/opt/ygobot/data/config-backups/monthly-cap-20261129-221439`，回滚恢复该文件后经批准仅重启 QQ。证据 `.tmp-ops/monthly-history-cap-20261129/`。
