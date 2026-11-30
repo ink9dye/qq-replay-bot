@@ -71,26 +71,17 @@ def guard():
 
 
 def _fresh(database, code, now, rank_version=None):
-    if rank_version is None:
-        from bot.statistics_rank_scope import membership_version
-        rank_version = membership_version(database, now)
     item = qq_card_cache._load_winrate(qq_card_cache.winrate_path(database, code))
-    if not item:
+    if not item or not isinstance(item.get('payload20'), dict):
         return False
-    built = item.get('built_at')
-    payload = item.get('payload')
-    payload20 = item.get('payload20')
-    return (item.get('version') == qq_card_cache.VERSION
-            and isinstance(payload, dict)
-            and isinstance(payload20, dict)
-            and payload.get('schema') == 3
-            and payload20.get('schema') == 3
-            and payload.get('rank_membership_version') == rank_version
-            and payload20.get('rank_membership_version') == rank_version
-            and isinstance(payload.get('sections'), dict)
-            and isinstance(payload20.get('sections'), dict)
-            and isinstance(built, (int, float))
-            and 0 <= now - float(built) <= qq_card_cache.WINRATE_MAX_AGE)
+    for key in ('payload', 'payload20'):
+        payload, _ = qq_card_cache.winrate_get(database, Path(database).parent, now,
+            code=code, payload_key=key, _item=item)
+        if payload is None:
+            return False
+        if rank_version is not None and payload.get('rank_membership_version') != rank_version:
+            return False
+    return True
 
 
 def merge_rows(rows):

@@ -1,0 +1,74 @@
+{
+  "http": {
+    "default": {
+      "status": 200,
+      "state": "precomputed",
+      "endpoint": "card-report",
+      "previous_http_success_reused": true,
+      "state_evidence": "same-parameter shared reader; previous HTTP response parsed before evidence-file permission failure",
+      "rank_membership_version": "542661793633920d78a3cae52d2aedf9b4868f0a09c565cb43c45309f590e112"
+    },
+    "filtered": {
+      "status": 200,
+      "attempt_statuses": [
+        200
+      ],
+      "endpoint": "matrix",
+      "state": "fresh",
+      "bytes": 31770,
+      "seconds": 0.735,
+      "rank_membership_version": "542661793633920d78a3cae52d2aedf9b4868f0a09c565cb43c45309f590e112",
+      "data_quality": {
+        "quality_filter": {
+          "enabled": true,
+          "excluded_digests": 2181,
+          "excluded_views": 4362
+        },
+        "population": "selected_self_and_opponent_rank_ranges",
+        "before_rank_range_views": 104682,
+        "rank_range_excluded_views": 98692,
+        "after_scope_and_internal_views": 5990,
+        "missing_source_views": 0,
+        "views_without_game_no": 0,
+        "after_game_no_filter_views": 5990
+      },
+      "keys": [
+        "generated_at",
+        "roster",
+        "unit",
+        "draws_in_denominator",
+        "rows",
+        "columns",
+        "cells",
+        "deck_usage",
+        "usage_basis",
+        "total",
+        "perspectives",
+        "small_games",
+        "filters",
+        "data_quality",
+        "classification_revision",
+        "rank_membership_version",
+        "range_filter_version",
+        "rank_scope",
+        "_query_refresh"
+      ],
+      "response_persisted": true,
+      "cache_file": "fc8b54251bede995c87d33ddde7a6f931d2f4be923dc0c6fff16a95a4cd0fa4b.json"
+    }
+  },
+  "qq": {
+    "cache_hit": true,
+    "schema": 4,
+    "quality_enabled": true,
+    "unit_label": "有效玩家视角",
+    "state": "online",
+    "sent_test_messages": false,
+    "generated_at": 1796051778.9545264,
+    "previous_pass_reused": true
+  },
+  "index_ready": true,
+  "full_old_test_groups_rerun": false,
+  "index_message": "Initial index ready in production journal; prior readiness evidence reused",
+  "batch_pause_removed": true
+}

@@ -1,0 +1,34 @@
+{
+  "syntax_files": 3,
+  "cases": [
+    {
+      "case": "current",
+      "producer_results": [
+        true,
+        true
+      ]
+    },
+    {
+      "case": "old_schema",
+      "producer_results": [
+        false,
+        false
+      ]
+    },
+    {
+      "case": "wrong_quality",
+      "producer_results": [
+        false,
+        false
+      ]
+    },
+    {
+      "case": "missing20",
+      "producer_results": [
+        false,
+        false
+      ]
+    }
+  ],
+  "old_groups": "14 current cases referenced, not rerun"
+}

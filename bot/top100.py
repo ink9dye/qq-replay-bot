@@ -176,7 +176,7 @@ def eligible_views(db,replay_root,now,internal_only=False,scope='default',series
             params+=tuple(players)
         if wide_population:sql=sql.replace('JOIN stat_current_top100 m ON m.player=v.player','LEFT JOIN stat_current_top100 m ON m.player=v.player')
         rows=[dict(r) for r in db.execute(sql+'ORDER BY g.recorded_at,v.digest,v.player_index',params)]
-    if statistics_quality.enabled():
+    if statistics_quality.enabled(db):
         excluded=(statistics_quality.excluded_for_views(db, rows)
                   if scoped_quality else statistics_quality.excluded_digests(db))
         before_quality=len(rows)

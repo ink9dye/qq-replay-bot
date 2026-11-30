@@ -1,0 +1,17 @@
+{
+  "runtime_files": 20,
+  "production_deployed": true,
+  "live_acceptance": true,
+  "branch": "master",
+  "new_branches_created": false,
+  "old_14_cases_reused": true,
+  "device_7_cases_reused": true,
+  "supplemental_evidence": [
+    "producer-compatibility.json",
+    "static-cache-compatibility.json",
+    "matrix-cache-reuse.json"
+  ],
+  "limitations": "Historical 7096/7288 delta not fully attributed; real sample opening facts unknown, controlled nonzero opening evidence is synthetic.",
+  "quota_week_used": 66,
+  "five_hour_window_available": false
+}

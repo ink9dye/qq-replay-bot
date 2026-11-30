@@ -1,5 +1,60 @@
 # 当前状态（唯一“现状”页）
 
+**本轮交付（2026-11-30，G1归类、质量与玩家视角单位统一；已上线）**　维护者明确要求部署、修改文档并上传master，随后重申不得新建分支。按最新生产基线增量发布20个运行文件，保留设备计数三文件及现行分批索引/名称刷新/默认分页；未发布工作树内其他候选、安卓、配置、数据或凭据。Git交付使用干净master，设备已上线基线与录像索引基线分别提交，随后提交本轮统一主题。
+
+**共用口径**　同场同玩家的卡组/系列身份共用现有statistics_match_identity的唯一可靠G1选择；缺失、冲突或未确认G1保留未知，不借换备局。卡报、单卡指标/胜率、矩阵、录像候选/双方筛选与下载标签复用归类及对手读取。各小局真实build、卡片、抽取/使用、先后手、胜负和原分母保留；跨历史场次使用A/B仍分别参与筛选，不按玩家最新构筑裁剪。v2整场ZIP统一G1名称，v1单份原文件下载保持。
+
+**质量、单位与兼容**　QQ“有效小局”更正为“有效玩家视角”。旧7096须与网页7288视角比较，不能直接比3644去重小局；使用与起手还须同快照、同参数核对，历史差值未全量归因。后台未显式初始化时读取QQ/Web同一quality_filter.enabled，显式设置优先。资格快照版本4、QQ胜率底座版本2、单卡胜率schema4，档案生产器使用共用读取判断；默认卡报/矩阵外包装版本2并校验质量标记。旧归类/质量缺失或不匹配不得复用，last-success/中间成品沿用现有结构以口径版本隔离。矩阵默认及行列筛选先复用资格预存，保留原缺失回退。不增表、平行缓存、调度入口，不改刷新周期或预算。
+
+**验证边界**　原14项定向用例及16文件语法结果直接引用；发布准备新增的档案生产器、默认成品兼容和矩阵底座命中仅补实际受影响项（4+4+1），相应语法已有通过结果，未重跑设备7项或无关旧组。同一线上资格快照抽4场完整对局、20视角核对灰流丽使用QQ=网页=2；该样本起手事实未知，两边0，另用明确标注的受控事实验证非零起手1。有限样本不外推全量，原7096/7288差值未精确归因。证据：[原定向结果](../../workflow-results/g1-shared-20261130/final-results.json)、[同快照](../../workflow-results/g1-shared-20261130/same-snapshot-results.json)、[受控起手](../../workflow-results/g1-shared-20261130/controlled-opening-results.json)、[生产器兼容](../../workflow-results/g1-shared-20261130/producer-compatibility.json)、[默认成品兼容](../../workflow-results/g1-shared-20261130/static-cache-compatibility.json)、[矩阵复用](../../workflow-results/g1-shared-20261130/matrix-cache-reuse.json)。发布/打包/换目录/上传均未成为重跑业务测试的理由。
+
+**生产加载与入口**　2026-11-30 23:05:35+08:00完成备份/diff、代码与5份兼容成品切换，避开录制与QQ在途命令；Web/QQ/采集/录像API四角色加载成功，必要health一次200。当前PID：Web 1796624、QQ 1796620、采集 1796627、录像API 1796622。录像初始索引日志确认就绪；验收脚本日志读取、暂存权限、URL路径及ZIP序号匹配问题均只修正失败项，未重复健康检查或重启。榜单成员变化使旧成品被正确拒绝，更新受影响成品后完成同资格入口验收，未放松闸门。网页默认卡报HTTP200、state=precomputed；默认请求成功后验收文件落盘权限失败，沿用已成功HTTP结果、由同参数共用读取补记预存状态，未重发默认查询。矩阵带卡组行筛选HTTP200、state=fresh且最终响应已写last-success；QQ档案读取schema4、单位为有效玩家视角且在线，未发送QQ测试消息。实际PC鉴权详情与ZIP均200，原问题三局均为同一G1后缀，三份yrp字节与原下载一致。临时批次暂停标记已清除，原定时器/预算不变。证据：[部署](../../workflow-results/g1-shared-20261130/deployment.json)、[入口](../../workflow-results/g1-shared-20261130/acceptance.json)、[录像API](../../workflow-results/g1-shared-20261130/replay-live-acceptance.json)。
+
+**成品数据时间**　本次入口验收使用资格视角5990，来源截至2026-11-30 23:24:51+08:00；QQ档案在前一资格版本下读取验收通过，单卡档案生成于2026-11-30 23:16:18+08:00。最初5份成品同一资格版本发布；榜单随后变化，网页资格/卡报/矩阵3份成品再按当前版本更新。全部quality_enabled=true；网页入口rank_membership_version=`542661793633920d78a3cae52d2aedf9b4868f0a09c565cb43c45309f590e112`，此前QQ读取验收版本为`efca9c209773ae37eca84d7be0d18b4d4b980a40ea77e916f025f4bd30b3f092`，不宣称两次入口验收使用同一时刻的榜单。这是验收快照，后续正常分批刷新仍按实际成员版本与年龄校验；不是固定统计总数。维护者接受几小时数据年龄差，但不接受不同资格/质量/口径混用。
+
+**版本与回滚**　主备份`/opt/ygobot/data/config-backups/g1-shared-20261130-230531`含本轮20份代码与切换前5份数据；资格更新前成品另存其`qualification-refresh/`和`web-qualification-refresh/`子目录。回滚须逐文件先对比最新生产与备份，只撤本轮改动，恢复属主后按获准窗口加载受影响角色；旧代码及旧格式数据配套回退，不能仅退其中一边。设备三文件未覆盖：watch_devices `f6d617823ce3062e`、game_counts `28616855fa1882b3`、service `ae1efa05acae7fbd`。未改安卓或NapCat。额度周已用65%→66%，工具未提供五小时窗口。
+
+| 本轮运行文件 | 线上LF SHA256前16 |
+|---|---|
+| bot/card_statistics.py | `814642a4c06029d7` |
+| bot/card_winrate.py | `c0233e4ba4a0aee7` |
+| bot/eligible_snapshot.py | `71442e5b26b4139d` |
+| bot/game_winrate.py | `80bf393379a7b262` |
+| bot/qq_card_cache.py | `08760d86cc252c0f` |
+| bot/qq_winrate_basis.py | `888d31210ea20040` |
+| bot/replay_api.py | `858e67c840e52cb4` |
+| bot/statistics_card_report.py | `bdad9d3f3e9243ab` |
+| bot/statistics_match_identity.py | `11f71c31e36e8f6f` |
+| bot/statistics_matrix.py | `1429ece39414cefd` |
+| bot/statistics_portal.py | `805fb1da4a635a47` |
+| bot/statistics_quality.py | `111da5bb3b36e0c4` |
+| bot/statistics_recording_filters.py | `c908156fad0878c8` |
+| bot/statistics_recording_names.py | `be85eb46714cad45` |
+| bot/statistics_refresh.py | `edcd508d85bce48b` |
+| bot/statistics_report_intermediate.py | `221c123861e2629e` |
+| bot/top100.py | `08699ca3bab75b33` |
+| tools/build_card_winrate_all.py | `6704794047ddb2bd` |
+| tools/precompute_card_report.py | `d68a146e40f0c87f` |
+| tools/precompute_qq_card.py | `6699e8fe41e3c53d` |
+
+**本轮范围（2026-11-30，观战设备录像局数；独立部分已完成）**　维护者要求本对话直接完成独立设备计数及验收，再提供给隔壁的输入文本。本轮已加载game_counts顺序扫描及预存模式跳过无用今日数扫描两处修正，保留原统计对局今日统计、3秒SQL预算、设备/等待/最近9局，以及QQ与网页同quality_filter.enabled配置。仅重启QQ；API、录像命名、安卓、采集/NapCat、共用归类/胜率/缓存和调度未修改。后续统计统一由隔壁负责，不重复实施。
+
+**上线与验收**　2026-11-30 21:56:35 +08:00，以ygo身份走真实parse_command→device_message入口，读取生产库及既有资格预存一次通过：总保留录像54451个去重小局，双方当前前200内战3662个去重小局（7324个玩家视角）；资格数据截至2026-11-30 21:52:01，快照命中、derived=false、年龄约275.0秒。入口总耗时2.689秒，不含QQ网络发送；未向群/私聊发送测试消息。总数不扫描录像目录；内战不全量重建，资格/年龄/质量/修订/排除兼容校验保留。中间验收暴露的质量开关、索引随机读及不必要today扫描均已修正，本次数字入口成功后停止，无额外请求/巡检。最后21:56:19仅QQ加载（1779728→1781333），QQ在线/health200，Web/采集PID仍为1706473/1646995。
+
+**版本/证据/回滚**　线上LF SHA16：watch_devices `f6d617823ce3062e`、game_counts `28616855fa1882b3`、service `ae1efa05acae7fbd`。7项当前最小用例均有通过记录：原6项直接引用，仅新增预存计数禁止扫描replays的1项，最新源码语法通过；本轮未重跑旧组。证据：[验收](../../workflow-results/watch-device-counts-20261130/acceptance.json)、[最后加载](../../workflow-results/watch-device-counts-20261130/deployment.json)、[本地结果](../../workflow-results/watch-device-counts-20261130/local-results.json)，最终候选 `.tmp-ops/watch-device-counts-20261130/candidate/bot/`。最后增量回滚为 `/opt/ygobot/data/config-backups/qq-device-counts-20261130-215619/bot/game_counts.py`（上个顺序扫描版）；完整撤回设备展示用首备份 `qq-device-counts-20261130-212927` 中watch_devices/game_counts，质量初始化原件在 `qq-device-counts-20261130-213502` 中service，恢复/chown后仅重启QQ。默认保留QQ/Web质量统一，不回滚数据或其他服务。设备三文件已在master独立提交8a95879，原验收结果保留；续办起点/收尾周已用64%→64%，工具无五小时窗口，无后台发布/验收等待器遗留。
+
+**交给统一化对话的新增证据**　网页“3644去重小局/7288视角”与QQ“有效小局7096”不是同一单位。当前线上card_winrate.build_payload的sample.used/opening来自胜/负/平玩家视角数，_head却标“有效小局”；应与7288视角比较，不能据此判定差近一倍。两者另外分别为起手与使用，必须在同一数据快照、同一参数及事实完整性条件下对照，才判断剩余差异。QQ旧人口底座qq_winrate_basis只校验成员版本/年龄，尚未核对质量开关；单卡档案旧缓存是否继续沿用原质量口径需由隔壁统一检查。此次只读了线上三文件，未修改card_winrate/qq_card_cache/qq_winrate_basis或新增并行缓存；只读副本在 `unify-before/bot/`。维护者接受几小时数据年龄差，但要求资格、单位及同义统计共用实现。
+
+**旧录像命名候选已合并发布**　原仅录像6项用例候选已并入本页顶部的共用归类发布；旧候选SHA和补丁不能作为现行整文件覆盖生产。后台索引分批、名称刷新及默认分页修复均保留，录像API场数与设备小局数仍分别计数。原验证直接引用[录像本地结果](../../workflow-results/replay-g1-20261130/local-results.json)。
+
+**再次故障（2026-11-30，录像库持续超时；处理中）**　维护者再次截图已填玩家条件时超时，但最新实际失败请求仍为默认参数499/20.012s；不能把输入框现值当作已发送参数。承接服务器修复/测试/验收授权，先对照后台全量结构重建期间的请求，定位剩余通用阻塞，避免继续只补单个入口。只动录像库，旧令牌/安卓/客户端及其他服务不在范围；已有11项结果保留，只补新增风险用例，发布后实际同条件验收一次。
+
+**本轮补修（2026-11-30，录像库默认分页；已上线并完成实际界面验收）**　维护者20:05再次截图1.6.5超时，线上原修复版仍在运行，日志499/20.009s；已收回“上轮一次0.449s接口就足以证明间歇问题全部修复”的判断。本轮承接原改/测/验收授权，仅补默认分页：无筛选时直接切当前页，原total_bytes指标随同一索引在后台发布时预求和、锁内一并取出，不再遍历整份索引。没有新增表、响应字段或平行缓存；带筛选仍走原逻辑，原名称分批后台更新/守卫继续保留。客户端1.6.5不更新，不改令牌、安卓、QQ、Web、采集、NapCat或内存限额。
+
+**新增验证与证据边界**　两文件Python3.12.16语法及3项新用例一次通过（默认页禁止全索引迭代、筛选计数/总大小不变、结构发布总大小一致），原8项引用、不重跑。20:19:36在E:\MoeCardWatch-Admin-v1.6.4实际1.6.5录像窗口只点一次查询，20:19:44观察到列表出表、共21896场/36.5MB/第1/438页；对应访问记录20:19:40为200、2.150s/104136字节，非脚本接口替代界面验收。GUI观察间隔不是精确端到端耗时。本轮诊断接口0.319s快响应，故未抓到20:05失败的请求栈；已确认代码仍默认全索引遍历，VmSwap437708kB支持冷页风险判断，未宣称逐段还原那笔慢请求。真实验收仅默认页，不外推全部筛选或长期无超时。证据：[本地验证](../../workflow-results/replay-followup-20261130/local-results.json)、[真实界面](../../workflow-results/replay-followup-20261130/gui-acceptance.json)、[部署](../../workflow-results/replay-followup-20261130/deployment.json)。
+
+**部署与回滚**　20:14:43核对当前基线、备份diff后，仅重启ygo-replay-api（1749966→1759135），冷索引93.1s就绪/health200；Web/QQ/采集PID1706473/1736722/1646995保持不变，发布前无录像接口在途连接。当前replay_api LF SHA16 `3e53263c1c3d4faa`，回滚上版SHA16 `1d7715093c5efdfa`。备份 `/opt/ygobot/data/config-backups/replay-pagination-20261130-201443/replay_api.py`，恢复至bot/replay_api.py并chown ygo:ygo后仅重启录像库；不回滚数据或其他服务。原始同步名称阻塞回滚还保存在replay-block-20261130-190843。额度起点/收尾周已用61%→62%，无五小时窗口；必要检查完成，不再追加请求、测试或巡检。本地master代码和用例未提交/推送。
+
 **本轮范围（2026-11-30，前百构筑数字卡组显式入口；已上线）**　维护者确认“前百构筑60卡组”表示卡组名包含“60”。数字后加“卡组”直接解析为原卡组关键词入口，跳过名次消歧；裸60仍保留1/2消歧，原选人/取数/排序/缓存及其他命令规则不变。只发布commands/help两文件，帮助与手册/FEATURES/玩家专题同步，手册LF SHA16 `fa68e1f9e2e066f9`。
 
 **本轮验证与回滚**　2源码语法与1个新增显式入口用例一次通过，未重跑旧组；17:57仅重启QQ（1734375→1736722），QQ在线/健康200，Web/采集PID未变。一次生产缓存入口确认关键词仅为“60”、匹配19位玩家、无消歧；未发QQ消息、未生成构筑图或扫描源数据，不再追加验证。备份 `/opt/ygobot/data/config-backups/qq-explicit-deck-20261130-175702` 原两文件，恢复并chown后仅重启QQ；LF SHA16 commands `e5cb10534602fa0c`、help `a07fd5f1fe5d2b28`。额度起点周已用48%，未提供五小时窗口；[本轮记录](../../workflow-results/qq-explicit-deck-20261130/acceptance.json)。
@@ -20,7 +75,7 @@
 |---|---|
 | `bot/commands.py` | `e5cb10534602fa0c` |
 | `bot/help.py` | `a07fd5f1fe5d2b28` |
-| `bot/service.py` | `5237de36699bf991` |
+| `bot/service.py` | `ae1efa05acae7fbd` |
 | `bot/card_usage_pie.py` | `a821d9772d900665` |
 
 **本轮范围（2026-11-30，前百共用基座批量读取；候选完成）**　维护者要求先改基座。在已有四功能共用基座候选上补全卡/指定玩家的批量取数：同一快照读取并校验一次，每卡直接复用使用量collect结果结构，流向仍共用逐人记录；候选含只在Side出现的卡，不受top_codes截断。缺失/过期按原build_snapshot补一次并写回同一路径，失败保留旧文件；不加表、字段或持久缓存，不接命令、不改安卓、不部署或重启。Python3.12.16对两源码及新用例文件语法通过，新增6项用例通过（本地夹具，非线上测速）；上轮39项不重跑。两源码和新用例已并入原候选包/摘要。后续是热卡命令与三张当前数据预览，以及原候选成品准备/加载授权；本轮未做生产验收。额度起点和收尾周已用41%，工具未提供五小时窗口。
@@ -43,7 +98,7 @@
 | `bot/card_flow.py` | `25cfeeeb9d5ccfca` |
 | `bot/statistics_dashboard.py` | `8a79a6dc9bece871` |
 | `bot/qq_profile_cache.py` | `a294cd25f4a4fa03` |
-| `bot/service.py` | `3c0ad8f626b75ef3` |
+| `bot/service.py` | `ae1efa05acae7fbd` |
 | `bot/query_stats.py` | `fca36ddc8422c51e` |
 | `bot/query_core.py` | `6c8cce3373dfdd46` |
 | `bot/statistics_portal.py` | `39e77fa5d2b0e8a6` |
@@ -275,7 +330,7 @@ QQ 查卡语种已上线。按百鸽已生效的简中发行记录确定是否�
 | `tools/precompute_qq_card.py` | `bcc1e18316c2355a` |
 | `tools/verify_query_card_reuse.py` | 本地新增（部署在 `tools/`，LF sha 前16 `3ce18f619d1e41af`） |
 | `bot/card_winrate.py` | `2f7d8947a11b50f1` |
-| `bot/service.py` | `710753b4616aa76b` |
+| `bot/service.py` | `ae1efa05acae7fbd` |
 | `bot/qq_diagnostics.py` | `96871a1271a9aee6` |
 | `bot/qq_card_cache.py` | `6cfa1940f50a8cb9` |
 | `bot/qq_profile_cache.py` | `5bf52032e9e18b24` |

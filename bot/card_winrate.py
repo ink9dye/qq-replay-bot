@@ -25,7 +25,7 @@ MATCHUP_FALLBACK_GAMES = 5
 MATCHUP_LIMIT = 5
 SAMPLE_WARN = 200
 # 档案结构版本：3 起带 综合/主卡局/Side局 三段；旧档案按未命中处理，实时补算后写回。
-SCHEMA = 3
+SCHEMA = 4
 SPLITS = ('all', 'main', 'side')
 
 
@@ -58,7 +58,8 @@ def _stamp(db, now):
                        (float(now),)).fetchone()
     exclusions = db.execute('SELECT COUNT(*) FROM stat_exclusions').fetchone()
     from .statistics_rank_scope import membership_version
-    return (membership_version(db, now), tuple(roster) if roster else None,
+    from .statistics_quality import enabled
+    return (membership_version(db, now), enabled(db), tuple(roster) if roster else None,
             tuple(revision) if revision else None,
             tuple(games), tuple(exclusions))
 
@@ -112,7 +113,7 @@ def _compute(database, replay_root, now, code, limit=MATCHUP_LIMIT):
             db.executemany('INSERT OR IGNORE INTO _card_winrate_selected(digest,player) VALUES(?,?)',
                            [(row['digest'], row['player']) for row in selected])
             facts = identity_facts(db, info['codes'], 'main', '_card_winrate_selected')
-            opponents = _opponent_rows(db, {row['digest'] for row in selected})
+            opponents = _opponent_rows(db, {row['digest'] for row in selected}, views=selected)
         with phase('winrate_popular_decks'):
             if snapshot is not None and isinstance(snapshot.get('popular'), list):
                 decks = snapshot['popular']
@@ -489,7 +490,7 @@ def _head(payload, opening, splits, sample):
     left_name, right_name = ('起手有', '起手无') if opening else ('使用', '没使用')
     return [
         f'{name}｜单卡胜率·{label}｜双方前200',
-        f'有效小局{sample}',
+        f'有效玩家视角{sample}',
         f'读法：每行={left_name}/{right_name}，差值；{_n_text_legend(left_name, right_name)}',
         f'差值={left_name}−{right_name}；pp=百分点，不是相对提升',
         _baseline_text(payload, splits, opening),

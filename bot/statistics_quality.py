@@ -12,12 +12,14 @@ The computed set is cached and invalidated by a cheap row/outcome stamp, so
 late-ingested evidence is picked up without restarting the service.
 """
 import os
+import json
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
 _ENABLED = False
+_CONFIGURED = False
 _LOCK = threading.Lock()
 _CACHE = {'key': None, 'at': 0.0, 'excluded': frozenset(), 'stats': {}}
 _MAX_AGE = 600.0
@@ -25,11 +27,23 @@ _KNOWN = ('win', 'loss', 'draw')
 
 
 def enable(value=True):
-    global _ENABLED
+    global _ENABLED, _CONFIGURED
     _ENABLED = bool(value)
+    _CONFIGURED = True
 
 
-def enabled():
+def enabled(database=None):
+    """Explicit role setup wins; standalone readers use the same project config."""
+    if not _CONFIGURED and database is not None:
+        source = _database_path(database) if isinstance(database, sqlite3.Connection) else str(database)
+        if source:
+            config = Path(source).resolve().parent.parent / 'config.json'
+            try:
+                value = json.loads(config.read_text(encoding='utf-8-sig'))
+            except FileNotFoundError:
+                value = {}
+            quality = (value.get('statistics') or {}).get('quality_filter') or {}
+            enable(bool(quality.get('enabled')))
     return _ENABLED
 
 
@@ -39,6 +53,12 @@ def _database_path(db):
     except sqlite3.Error:
         return ''
     return str(row[2] or '') if row else ''
+
+
+def cache_compatible(meta, database=None, *, version=None):
+    """Cache formats share one strict quality flag check; absence is a miss."""
+    return (isinstance(meta, dict) and (version is None or meta.get('version') == version)
+            and meta.get('quality_enabled') is enabled(database))
 
 
 def _stamp(db):

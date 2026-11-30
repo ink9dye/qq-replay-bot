@@ -1,0 +1,27 @@
+{
+  "syntax": "Python 3.12.16: all actual runtime changes checked; no copy/package rechecks",
+  "tests": "7 current cases have passed; previous 6 referenced; only new snapshot-count-without-today-scan case added",
+  "command": "test_watch_device_recording_counts.py",
+  "production": "Independent device-count feature loaded and accepted using real production data and existing eligible snapshot; no outstanding load/acceptance work for this feature.",
+  "quota": "resumed weekly used 64% -> 64%; no five-hour window",
+  "manifest": {
+    "bot/watch_devices.py": {
+      "before": "a549689cb7964febcccb4ac7446757382492b20dc1a1163b7caeffbacb7f1e70",
+      "after": "f6d617823ce3062e14c5f5af1d6c000a30d2da902f383b1135e6f55d9e12cb2f"
+    },
+    "bot/game_counts.py": {
+      "before": "6fcd3d604f4f14f04ac4582f099f4174a993802180a00b3a73ff5af98ab68201",
+      "after": "28616855fa1882b366cadb8ab27857e195033ac12c502a5a5749a30eb79ceb30"
+    },
+    "bot/service.py": {
+      "before": "5237de36699bf991f0bf3e2c966f01ee2d2f4e1eed334e83a9d5fac7d7472fb6",
+      "after": "ae1efa05acae7fbd996f7d7f3cbc058fd106a6e38d65ad46e0879c902050b353"
+    }
+  },
+  "quality_fix": "QQ process initializes statistics_quality from the same quality_filter.enabled config as Web; no reader override shipped",
+  "next_owner": "Shared classification/quality/cache/unit unification only; preserve the three deployed QQ/count files and existing passing results.",
+  "outbound_qq_messages": 0,
+  "background_deploy_waiter": false,
+  "acceptance": "acceptance.json",
+  "deployment": "deployment.json"
+}

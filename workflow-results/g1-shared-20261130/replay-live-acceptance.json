@@ -1,0 +1,10 @@
+{
+  "detail_http": 200,
+  "zip_http": 200,
+  "games": 3,
+  "common_g1_suffix": "【阿不思轮回虫龙 vs 海皇】",
+  "all_views_use_g1": true,
+  "original_yrp_bytes_unchanged": 3,
+  "credential_source": "existing PC configuration, DPAPI in memory only",
+  "download_directory_modified": false
+}

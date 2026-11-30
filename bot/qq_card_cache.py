@@ -291,7 +291,7 @@ def _load_winrate(path):
 
 
 def winrate_get(database, data_dir, now, card_name=None, *, code=None, limit=None,
-                payload_key='payload'):
+                payload_key='payload', _item=None):
     """返回 (payload, code)；未命中/过期/损坏返回 (None, code)。
 
     QQ 与网页/查询 API 共用这一份读取：同一个 schema 闸门、同一个 `shrink` 裁剪；
@@ -309,22 +309,29 @@ def winrate_get(database, data_dir, now, card_name=None, *, code=None, limit=Non
                 code, _name = resolve_card(data_dir, card_name)
             except (ValueError, OSError):
                 return None, None
-    item = _load_winrate(winrate_path(database, code))
+    item = _item if _item is not None else _load_winrate(winrate_path(database, code))
     if not item or item.get('version') != VERSION:
         return None, int(code)
     built = item.get('built_at')
     if not isinstance(built, (int, float)) or not 0 <= float(now) - float(built) <= WINRATE_MAX_AGE:
         return None, int(code)
     payload = item.get(payload_key) or item.get('payload')
+    from .statistics_quality import cache_compatible
+    if not cache_compatible(item, database):
+        return None, int(code)
     # 只有 schema 3 带 综合/主卡局/Side局 三段。旧档案按未命中处理，现场算一次并写回
     # （维护者 2026-11-30 确认：预存没命中也应该现场补算去查）。
-    if not isinstance(payload, dict) or payload.get('schema') != 3:
+    from .card_winrate import SCHEMA
+    if not isinstance(payload, dict) or payload.get('schema') != SCHEMA:
         return None, int(code)
     if not isinstance(payload.get('sections'), dict):
         # 早期 schema 3 档案的 payload20 被裁掉了 sections；退回带三段的那一份。
         other = item.get('payload') if payload_key == 'payload20' else item.get('payload20')
-        if isinstance(other, dict) and isinstance(other.get('sections'), dict):
+        if (isinstance(other, dict) and other.get('schema') == SCHEMA
+                and isinstance(other.get('sections'), dict)):
             payload = other
+        else:
+            return None, int(code)
     from .statistics_rank_scope import membership_matches
     if not membership_matches(database, payload, now):
         return None, int(code)
@@ -342,6 +349,8 @@ def winrate_put(database, code, payload, now, payload20=None):
     if payload20 is not None and not membership_matches(database, payload20, now):
         return False
     item = dict(version=VERSION, built_at=float(now), code=int(code), payload=payload)
+    from .statistics_quality import enabled
+    item['quality_enabled'] = enabled(database)
     if payload20 is not None:
         item['payload20'] = payload20
     try:

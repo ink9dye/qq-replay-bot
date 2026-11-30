@@ -1,0 +1,41 @@
+{
+  "backup": "/opt/ygobot/data/config-backups/qq-device-counts-20261130-215619",
+  "before": {
+    "ygo-qq": {
+      "MainPID": "1779728",
+      "ActiveState": "active"
+    },
+    "ygo-web": {
+      "MainPID": "1706473",
+      "ActiveState": "active"
+    },
+    "ygo-collector": {
+      "MainPID": "1646995",
+      "ActiveState": "active"
+    }
+  },
+  "after": {
+    "ygo-qq": {
+      "MainPID": "1781333",
+      "ActiveState": "active"
+    },
+    "ygo-web": {
+      "MainPID": "1706473",
+      "ActiveState": "active"
+    },
+    "ygo-collector": {
+      "MainPID": "1646995",
+      "ActiveState": "active"
+    }
+  },
+  "health": 200,
+  "qq": "online",
+  "manifest": {
+    "bot/game_counts.py": {
+      "before": "5386564e9dad6978cbeafae166d115f578d0b20479320633c569d9e09e008c4c",
+      "after": "28616855fa1882b366cadb8ab27857e195033ac12c502a5a5749a30eb79ceb30"
+    }
+  },
+  "commands_inflight": 0,
+  "send_queue": 0
+}

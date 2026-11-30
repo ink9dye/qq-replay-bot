@@ -144,17 +144,18 @@ def _expanded_codes(database, meta, now):
 
 
 def _fresh_archive(qq_card_cache, database, code, now):
+    rank_version = None
     item = qq_card_cache._load_winrate(qq_card_cache.winrate_path(database, code))
-    if not item:
+    if not item or not isinstance(item.get('payload20'), dict):
         return False
-    built = item.get('built_at')
-    payload = item.get('payload')
-    return (item.get('version') == qq_card_cache.VERSION
-            and isinstance(item.get('payload20'), dict)
-            and isinstance(payload, dict)
-            and payload.get('schema') == 3
-            and isinstance(built, (int, float))
-            and 0 <= now - float(built) <= qq_card_cache.WINRATE_MAX_AGE)
+    for key in ('payload', 'payload20'):
+        payload, _ = qq_card_cache.winrate_get(database, Path(database).parent, now,
+            code=code, payload_key=key, _item=item)
+        if payload is None:
+            return False
+        if rank_version is not None and payload.get('rank_membership_version') != rank_version:
+            return False
+    return True
 
 
 def winrate(args, database, data_dir):
@@ -190,21 +191,9 @@ def winrate(args, database, data_dir):
             return 75
         now = time.time()
         # 档案含 payload20（安卓 limit=20 用）且未过期即跳过；缺 payload20 时补算。
-        item = qq_card_cache._load_winrate(qq_card_cache.winrate_path(database, code))
-        from bot.statistics_rank_scope import membership_matches
-        if item is not None and not args.force:
-            built = item.get('built_at')
-            if (item.get('version') == qq_card_cache.VERSION
-                    and isinstance(item.get('payload20'), dict)
-                    and isinstance(item.get('payload'), dict)
-                    and item['payload'].get('schema') == 3
-                    and membership_matches(database, item['payload'], now)
-                    and membership_matches(database, item['payload20'], now)
-                    and isinstance(item['payload20'].get('sections'), dict)
-                    and isinstance(built, (int, float))
-                    and 0 <= now - float(built) <= qq_card_cache.WINRATE_MAX_AGE):
-                skipped += 1
-                continue
+        if not args.force and _fresh_archive(qq_card_cache, database, code, now):
+            skipped += 1
+            continue
         card_started = time.monotonic()
         try:
             payload20 = card_winrate.collect(database, Path(database).parent / 'replays',

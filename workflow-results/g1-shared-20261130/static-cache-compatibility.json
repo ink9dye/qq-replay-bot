@@ -1,0 +1,38 @@
+{
+  "syntax_files": 5,
+  "cases": [
+    {
+      "case": "current",
+      "readers": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "case": "old_format",
+      "readers": [
+        false,
+        false,
+        false
+      ]
+    },
+    {
+      "case": "wrong_quality",
+      "readers": [
+        false,
+        false,
+        false
+      ]
+    },
+    {
+      "case": "missing_quality",
+      "readers": [
+        false,
+        false,
+        false
+      ]
+    }
+  ],
+  "scope": "existing default card-report and matrix artifact gates only; previous groups referenced"
+}

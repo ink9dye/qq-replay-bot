@@ -241,6 +241,20 @@ def identity_context(db, digests, *, pairs=None):
     return dict(captures=captures, metadata=metadata, pairs=pairs, digests=wanted)
 
 
+def first_game_rows(rows, context):
+    """Select unique G1 anchors by player, explicit session and actual player pair."""
+    metadata, pairs = context['metadata'], context['pairs']
+    first = {}
+    for row in rows:
+        meta = metadata.get(row['digest'])
+        pair = tuple(sorted(pairs.get(row['digest'], ())))
+        if (meta and meta[0] and meta[1:] == (1, True) and len(pair) == 2
+                and row['player'] in pair):
+            key = (row['player'], meta[0], pair)
+            first[key] = row if key not in first else None
+    return first
+
+
 def inherit_first_game_types(db, rows, digests=None, context=None):
     """注解 rows 的首局身份；context 可复用同一请求内已算好的身份/配对信息。
 
@@ -262,36 +276,33 @@ def inherit_first_game_types(db, rows, digests=None, context=None):
         row['observed_captured_from_start']=bool(capture[2]) if capture else None
         row['observed_identity_confirmed']=bool(meta and meta[2])
         row['first_game_status']='confirmed' if meta and meta[1:]==(1,True) else 'unconfirmed'
-        row['observed_deck_type']=row.get('deck_type')
+        row.setdefault('observed_deck_type', row.get('deck_type'))
     # 配对玩家来自 context（作用域覆盖本次注解的行），不再每次重扫整张 stat_views。
     for row in rows:
         row['observed_match_players'] = tuple(sorted(pairs.get(row['digest'], ())))
     def key(row):
         meta=metadata.get(row['digest']);pair=tuple(sorted(pairs.get(row['digest'],())))
         return (row['player'],meta[0],pair)if meta and meta[0]and len(pair)==2 else None
-    first={}
-    for row in rows:
-        if metadata.get(row['digest'],(None,None,None))[1:]==(1,True)and key(row):first.setdefault(key(row),[]).append(row)
+    first = first_game_rows(rows, context)
+    # Copy labels before annotating rows: an unknown/ambiguous first row must
+    # not mutate the anchor that a later row would otherwise read.
+    labels = {group: dict(anchor) if anchor is not None else None
+              for group, anchor in first.items()}
     for row in rows:
         meta=metadata.get(row['digest'])
-        if not meta or meta[1]<=1 or not meta[2]:continue
-        row['observed_deck_type']=row['deck_type']
-        initial=first.get(key(row),[])
-        anchor=initial[0]if len(initial)==1 else None
-        if anchor is None:
-            # Missing a verified first game does not erase this observed build's
-            # own field-based classification. It remains unsafe for Side inference.
-            row['first_game_status']='unconfirmed'
-            row['classification_reason']='first_game_unconfirmed_observed_build'
-            continue
-        row['first_game_status']='available'
-        # Explicit same-match capture establishes identity. Side swaps change
-        # main/extra membership; that change must not erase the match name.
-        row['deck_type']=anchor['deck_type']if anchor else None
+        anchor = labels.get(key(row)) if meta and meta[2] else None
+        row['first_game_status'] = ('confirmed' if meta[1] == 1 else 'available') if anchor else 'unconfirmed'
+        row['deck_type']=(anchor.get('deck_type') or None) if anchor else None
         row['classification_status']='recognized'if row['deck_type']else'unknown'
         row['classification_source']='same_match_first_game'if anchor else'post_side_first_game_missing'
         row['classification_source_digest']=anchor['digest']if anchor else None
-        row['classification_reason']='post_side_not_classified_independently'
+        row['classification_reason']='same_match_g1_only' if anchor else 'first_game_unconfirmed'
+        for field, empty in (('series', []), ('series_status', 'unknown'),
+                             ('series_origin', None), ('series_membership', {})):
+            if anchor is not None and field not in anchor:
+                row.pop(field, None)
+            else:
+                row[field] = anchor[field] if anchor is not None else empty
     return context
 
 

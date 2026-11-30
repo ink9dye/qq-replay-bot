@@ -2,11 +2,11 @@
 
 本文是服务端对外接口的统一契约入口，包含查询、录像库及统计网页录像筛选接口。参数和返回结构在本文维护，上线过程与回滚保留在收尾文档。
 
-快速定位：[查询总表](#2-用户接口查询接口) · [管理接口](#3-qq-开通与管理查询接口) · [录像库](#7-录像库接口replay-api只读2026-11-06-上线) · [绑定/换备/单卡统计](#10-绑定换备与单卡统计2026-11-12已上线)。
+快速定位：[查询总表](#2-用户接口查询接口) · [管理接口](#3-qq-开通与管理查询接口) · [录像库](#7-录像库接口replay-api只读2026-11-06-上线) · [绑定/换备/单卡统计](#10-绑定换备与单卡统计2026-11-12已上线) · [安卓四项统计候选](#11-安卓四项统计接口候选未上线)。
 
 | 接口 | 用途 | 章节 |
 |---|---|---|
-| `/query-api` | 查询接口（前百、玩家、构筑、单卡、录像、订阅、绑定、换备），8443 TLS入口 | 1–6、10 |
+| `/query-api` | 查询接口（前百、玩家、构筑、单卡、录像、订阅、绑定、换备），8443 TLS入口 | 1–6、10–11 |
 | `/replay-api` | 录像库：按对局检索/整场下载，PC 客户端 v1.5 使用，8787 入口 | 7 |
 | `/statistics/api/recordings` | 统计网页「录像筛选」接口，8787/8788 | 8 |
 
@@ -26,6 +26,7 @@
   "query": {
     "enabled": false,
     "writes_enabled": false,
+    "stats_enabled": false,
     "admin_token": "",
     "token_hours": 24,
     "refresh_days": 180,
@@ -48,7 +49,7 @@
 | POST /query-api/login | JSON account（QQ号）、secret（激活码） | ok、identity、role、writes、token、refresh_token及两个expires_at |
 | POST /query-api/refresh | JSON refresh_token | 新的一对令牌及身份、权限 |
 | POST /query-api/logout | 查询access令牌，无需正文 | ok |
-| GET /query-api/me 或 /status | 查询access令牌 | ok、identity、role、writes、device |
+| GET /query-api/me 或 /status | 查询access令牌 | ok、identity、role、writes、device；候选新增features，见§11.1 |
 | GET /query-api/top100 | 无 | data为既有门户roster结果 |
 | GET /query-api/player/名称/pt | 路径名称百分号编码 | data为门户积分历史 |
 | GET /query-api/player/名称/history | 同上 | data为门户历史结果 |
@@ -67,6 +68,8 @@
 | GET /query-api/card/{code}/usage | limit=1..100，默认20 | 使用量与裁剪后的records，见§10.4.2 |
 | GET /query-api/card/{code}/flow | 不支持limit | 完整卡组流向分组，见§10.4.3 |
 | GET /query-api/card/{code}/winrate | limit=1..20，默认20 | 总体、先后攻、对阵Top20，见§10.4.4 |
+| GET /query-api/stats/…（候选，固定白名单） | 见§11的端点与筛选参数 | JSON原统计结果或录像二进制 |
+| POST /query-api/stats/recordings/zip（候选） | JSON筛选条件 | ZIP签名下载链接，见§11.5 |
 
 玩家路径名称最多100字，不能含斜杠；查询不猜首局、不更改统计口径。构筑搜索限定当前前百分布，不承诺历史全库搜索。录像只返回14天内现存文件，每次最多1000条。当前逐项URL为绝对/query-api/replay/{id}下载地址；可带查询access下载，也可使用列表签发的exp/sig短期签名（默认5小时）供浏览器打开。不依赖public_base_url，不返回回环地址，不创建share_links；link保留为null。签名URL本身是临时下载凭证，不记日志或当永久链接保存。
 
@@ -121,6 +124,8 @@
 2026-11-12的7个新增端点已部署到生产：Python3.12隔离48项通过，公网TLS/临时测试身份绑定共享读取、卡牌三接口和换备、Top20与Top5的统计一致性均验收通过。健康8787/8788为200，web/collector已加载，QQ/NapCat未重启。完整证据与回滚见[上线收尾](../wrapup/WRAPUP_QUERY_API_ANDROID_20261112.md)。
 
 这不代表安卓实际UI、真实QQ消息发送、管理UI点击已全部验收。旧查询76项中的7项失败在改前线上基线同样复现，未当作本次新回归；明细见收尾证据。§5描述一般部署流程，历史候选版本、首次启用说明不作为当前运行状态。
+
+**G1/质量统一（已上线）**：统计卡组/系列和双方筛选共用可靠G1归类；逐局实际卡片、使用/起手及胜负不变。QQ有效样本明示玩家视角，去重小局另计。单卡胜率schema4保留现有结构，资格快照/底座/档案和默认卡报、矩阵成品拒绝旧归类或质量标记不兼容。读取和后台跳过判断共用同一闸门；数据年龄、资格和质量分别校验。与仍未发布的安卓统计接口候选无关，当前源码、数据时间和验收见CURRENT_STATE。
 
 ## 7. 录像库接口（`/replay-api`，只读，2026-11-06 上线）
 
@@ -287,6 +292,8 @@ nginx -t && systemctl reload nginx
 #### 数据口径
 
 - **对局**：`replay_sessions.session_id` 相同的多份录像合成一场；`game_no` 是第几局。没有 session 的老录像（`prefix:` 或空）按单局成场，`session` 为空。
+
+**同场G1标签修复候选（2026-11-30，尚未上线）**：v2整场decks、games[].views中的deck/series、逐局game.json及整场ZIP文件名统一使用唯一显式G1的双方标签。缺失/冲突G1或某方G1未识别时不借G2/G3，名称显示未知；ZIP文件名以同一双方顺序的`【G1卡组 vs G1卡组】`替换历史卡组后缀。实际录像字节、逐局胜负/证据、数据库事实和v1原始单文件接口保持原行为。部署状态与验证见[现状](../core/CURRENT_STATE.md)，机制见[录像库专题](REPLAY_LIBRARY_20261106.md)。
 - **每局的胜负/卡组**：`stat_views`（`player`、`outcome`、`build`）+ `stat_builds.deck_type`（卡组名）+ `stat_build_series`（系列）。不看 `.evidence.json` 也能给出胜负和卡组；刚入库、统计还没算完的对局会短暂为空，刷新即可。
 - **下载单位是一场比赛**，zip 内是一个文件夹，文件夹名 `日期_玩家A_vs_玩家B`（**不带卡组名**，卡组在 .yrp 和 JSON 里）：
 
@@ -686,6 +693,18 @@ records 只取原实现顺序的前 limit 条；records_total 为裁剪前条数
 
 **数据来源与缓存（2026-11-24 起）**：`usage`/`flow` 优先复用前百人口快照底座（`data/cache/qq-card-snapshot.json.gz`，同 QQ `使用量/流向` 同一底座，离线验证与实时逐字段一致），`winrate` 复用 QQ 胜率档案店同文件（`data/cache/qq-card-winrate/<code>.json.gz` 的 `payload20`，按 limit=20 预计算、请求 limit 前缀切片，与实时同筛选顺序）。快照/档案不可用、过期或卡号身份变化时自动回退实时路径；`generated_at` 为**数据时间**（快照/档案 built_at，非响应时刻）。档案切片在「不足 limit 行」边缘情形的 `notes` 文案引用存储的 20，其余字段与实时一致。
 
+### 10.4.5 携卡胜率追加（候选，未上线）
+
+`GET /query-api/card/{code}/winrate` 增加同结构的携卡胜率计数：
+
+- `data.carried`：综合。
+- `data.sections.main.carried`：主卡局。
+- `data.sections.side.carried`：Side局。
+
+各项均为 `{"wins":…,"losses":…,"draws":…,"games":…}`。资格为双方当前前200、该小局实际主卡投入此卡，不要求抽到或使用；Side局使用该局换备后的实际构筑。QQ展示按 `wins/(wins+losses)` 计算，`n=wins+losses`；分母为0显示未知，不能用含平局的 `games` 代替。原有比较、环境基准和 `limit` 语义保留，仍为追加字段的兼容结构。
+
+旧服务端可能没有这些字段。客户端按可选字段读取，缺失时隐藏该项，不能补成0。
+
 ### 10.5 调用示例
 
 下面使用Bash及专用测试账号；令牌只在内存输入，不写入文档或命令历史。TLS证书通过受信证书库或CURL_CA_BUNDLE配置，不使用-k。示例中的玩家名替换为实际名称。
@@ -713,3 +732,119 @@ unset TOKEN
 - 构筑 API 复用门户的落盘构筑资格校验和 QQ 使用的最新录像时间读取。缓存命中与实时回退都用所选录像摘要补推测 Side，避免拼入另一副牌的 Side。查询缓存的单调时钟与对局有效期使用的时间戳分别传递。网页完整详情继续生成录像名称；QQ 后台档案和构筑 API 的精简查询跳过名称。
 - 网页与查询 API 的换备同条件成功响应写入既有统计响应缓存表，保留 30 秒窗口、原资源保护和原权限口径。QQ 最新一局模式仍通过共用计算入口。
 - 状态与回滚见[当前状态](../core/CURRENT_STATE.md)。已取消等待空档的发布进程。生产未写入，服务未重启。
+
+## 11. 安卓四项统计接口（候选，未上线）
+
+本节内嵌完整客户端契约；接口尚未上线，开放状态以 `/query-api/me.features` 为准。
+发给安卓开发方的独立精简版：[安卓统计接口说明](../../workflow-results/stats-unified-20261130/安卓统计接口说明.md)。
+
+### 11.1. 能力发现与鉴权
+
+`/query-api/me`、`/query-api/status` 新增 `features`：
+
+```json
+["stats.matrix","stats.cards_extra","stats.card_report","stats.recordings","stats.recordings_zip"]
+```
+
+缺字段、空数组或缺少对应项时，隐藏该入口。查询接口继续使用 `Authorization: Bearer <查询 access 令牌>`；401 按原 refresh 流程处理。签名 ZIP 下载例外，见§11.5。
+
+### 11.2. 接口与参数
+
+除 ZIP 准备接口使用 POST，其余均为 GET。仅开放下表路径，未知路径 404，方法错误 405。
+
+| 路径（均以 `/query-api/stats` 开头） | 用途／参数要点 |
+|---|---|
+| `/matrix` | 矩阵；重复 `row`／`column`，`self_range`、`opponent_range`；`first` 为 all、first 或 second；建议 `samples=0` |
+| `/matrix-cell` | 单格；单个 `row`／`column`，相同排名范围和 `first`；`threshold` 默认 10（%） |
+| `/cards-extra` | 额外卡；沿用网页 `seat`、`sort`、双方排名／卡组和局面参数 |
+| `/card-report` | 卡报；重复 `code`、`exclude`，以及双方卡组／系列、`seat`、`metric`、`threshold`、`min`、`sort`、`partition`、`limit`、`combo`、局面参数 |
+| `/card-options` | 卡片候选及套餐；候选字段为 `rows`，套餐为 `presets`，见下文 |
+| `/deck-options` | 卡组候选；传当前双方排名范围；`page` 为 cards 或 recordings |
+| `/recordings` | 沿用网页全部录像筛选；新增分页，见第 4 节 |
+| `/sample?player=…&digest=…` | 小局详情 JSON |
+| `/sample/<digest>/file?player=…` | 原始录像二进制，保留 `Content-Disposition` |
+| `/recordings/zip` | POST，准备筛选结果的 ZIP，见§11.5 |
+
+共同约定：
+
+- 排名范围为 `100|200|all`。需要双方前200时显式传 `self_range=200&opponent_range=200`。
+- GET 中 `deck`、`opponent`、`series`、`opponent_series`、`row`、`column` 的值使用 JSON 编码；名称 `相剑` 先编码为 `"相剑"`，再 URL 编码。多选使用重复参数。
+- 局面使用重复 `phase=main_first|main_second|side_first|side_second`；全不选用 `phase_none=1`。
+- 卡报 `metric=drawn|used|carried|opening`。App 默认“起手中”时显式传 `metric=opening`；与网页门槛一致时传 `min=10&threshold=1`。
+- 保留网页已有卡组匹配、排除60、反向胜率和差值字段。不要在客户端重新计算这些统计。
+- 空格建议编码为 `%20`；已有 `+` 按空格正常处理。`refresh`、`force` 不生效。
+- 本轮未增加可选 `top=N`。矩阵可按 `deck_usage` 裁展示范围，保留服务端总数与指标。
+
+`card-options.data.presets` 结构示例（卡表未列全）：
+
+```json
+[
+  {"id":"handtraps","name":"手坑套餐","cards":[{"code":14558127,"name":"灰流丽"}],"combinations":[[38814750,49036338]]},
+  {"id":"board_breakers","name":"解牌套餐","cards":[]}
+]
+```
+
+读取完整 `cards` 和组合卡号数组，不在 App 另写一份套餐卡表。
+
+### 11.3. 返回与重试
+
+JSON 成功回复：
+
+```json
+{"ok":true,"data":{"原统计字段":"保留"},"meta":{"state":"precomputed","saved_at":1796000000}}
+```
+
+`data` 与网页同参数结果保持一致。`X-Statistics-State`、`X-Statistics-Saved-At` 同时保留。状态可能为 `fresh`、`precomputed`、`stale`、`refreshing`；未知状态不应直接视为失败。`state=null` 或 `saved_at=0` 表示没有有效缓存时间。JSON 支持 gzip。
+
+| HTTP／`error` | 客户端处理 |
+|---|---|
+| 401 `unauthorized` | 刷新查询令牌 |
+| 403 `disabled` | 隐藏入口，不重试 |
+| 429 `rate_limited` | 按 `Retry-After` 等待；同身份不要并发不同重统计条件 |
+| 503 `query_busy` | 保持同参数退避轮询；保留排队提示 |
+| 503 `resource_busy` | 按 `Retry-After` 等待 |
+| 503 `query_timeout` | 停止当前自动轮询，提示缩小条件或稍后重试 |
+| 503 `civil_snapshot_unavailable` | 暂不可用，不连续重试 |
+| 503 `statistics_unavailable` | 少量退避重试后提示失败 |
+| 其他 4xx | 展示错误说明；机器码可能为 `statistics_error` |
+
+保留的排队字段包括 `task_state`、`elapsed_ms`、`job_id`、`queue_position`、`estimate_ms`。运行中位置为 0；预计时间未知时 `estimate_ms=null`，不要显示确定的百分比。机器码位于 `error`，可用的文字说明位于 `message`。
+
+每身份每分钟最多 30 次统计请求。**账号限流是429，统计排队是503**；同条件允许轮询。轮询间隔应遵守 `Retry-After`，并采用退避。
+
+### 11.4. 录像分页
+
+`limit` 默认50，允许1–2000；`offset` 默认0，允许0–1000000。可翻到原2000条显示上限之后。
+
+- `samples`：当前页。
+- `matched`、`total`：全部匹配的玩家小局视角数。
+- `metrics`、`unique_recordings`：仍基于全部匹配结果，不是当前页。
+- 同一小局双方视角可能各占一条，匹配视角数不等于唯一文件数。
+
+### 11.5. ZIP准备与下载
+
+```http
+POST /query-api/stats/recordings/zip
+Content-Type: application/json
+
+{"self_range":"200","opponent_range":"200","deck":["相剑"],"phase":["main_first","main_second"]}
+```
+
+JSON中重复参数用数组，卡组名直接写名称。准备仍在排队时，按§11.3使用同一请求体重试。完成后 `data` 包含：
+
+```json
+{"url":"https://服务端/query-api/stats/zip/<id>?exp=…&sig=…","expires_at":1796000000,"files":42,"bytes":1234567,"matched":60}
+```
+
+- 把返回的完整 URL 交给系统下载管理器；下载不带 Bearer。支持 Range／206／ETag，链接约5小时有效。
+- 签名过期或错误返回403，文件已清除返回404；需要重新申请链接。签名URL是临时凭证，不记录或长期保存。
+- 上限为5000个匹配视角、500个唯一录像、最终ZIP64MiB。超出返回413，带 `error=too_many`、`matched`、`limit`、`dimension=views|files|bytes`。
+- 打包全部匹配结果，忽略列表分页的 `limit`／`offset`。`files` 是唯一原始录像数，不是ZIP条目数。
+
+### 11.6. 共用实现与发布边界
+
+- 新入口复用既有 StatisticsGateway 和 Web 业务接口。`deck-options` 固定使用 `groups?candidates=1`；不开放 access、deck-naming 等管理或写入路径。
+- `query.stats_enabled` 默认 false。客户端参数和返回保留原统计口径；查询层不另算统计。服务端不转发客户端的 Cookie／转发头作为 owner 凭证。
+- 录像分页和套餐数据由网页与查询 API 共用。ZIP 复用原筛选／打包器，在原重查询队列中准备落盘成品；前200条件成品沿用 `rank_membership_version`，生成前后资格须一致。导出下载最多2连接，复用既有令牌桶合计96KiB/s；签名URL不得写入访问日志。
+- 已有单卡胜率接口的携卡字段见§10.4.5，与QQ/Web共用同一结构。前百四项基座机制见[卡片数据专题](CARD_LOCAL_DATA_20261123.md)。
+- 候选验证、首份成品和待加载状态见[当前状态](../core/CURRENT_STATE.md)。生产加载仍需批准；回滚先关闭新开关，再按发布清单恢复源码与nginx配置，不改NapCat。

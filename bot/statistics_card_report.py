@@ -168,48 +168,48 @@ def _build_codes(db, build):
         'SELECT code FROM stat_build_cards WHERE build=? AND copies>0', (build,))]
 
 
-def _report_opponents(db, views, catalog, filters, cached=None):
+def _report_opponents(db, views, catalog, filters, cached=None, *, with_series=False):
+    """Opponent grouping uses the same G1 identities as the eligible own views."""
+    from .statistics_match_identity import inherit_first_game_types
     digests = {row['digest'] for row in views}
+    want_series = with_series or bool(filters.opponent_series)
     opponents = {}
-    if cached is not None and not filters.opponent_series:
-        # 快照构建时用同一个函数算过；命中的 digest 直接用，缺失的仍走下面的原查询。
+    if cached is not None:
         for digest in digests:
             items = cached.get(digest)
-            if items:
+            if items and (not want_series or all('series' in item for item in items)):
                 opponents[digest] = items
-        digests.difference_update(opponents)
-    elif not (filters.series or filters.opponent_series):
-        eligible = {(row['digest'], row['player']): row for row in views}
-        for row in views:
-            digest = row['digest']
-            if digest in opponents:
-                continue
-            pair = row.get('observed_match_players', ())
-            if len(pair) != 2:
-                continue
-            first, second = (eligible.get((digest, player)) for player in pair)
-            if (first is not None and second is not None
-                    and 'observed_deck_type' in first and 'observed_deck_type' in second):
-                # The opponent filter uses the observed build label, before
-                # same-match first-game classification is inherited.
-                opponents[digest] = [
-                    {'player': item['player'], 'deck_type': item['observed_deck_type']}
-                    for item in (first, second)]
-        digests.difference_update(opponents)
-    missing = sorted(digests)
-    others = {}
-    for start in range(0, len(missing), 400):
-        chunk = missing[start:start + 400]
+    eligible = {(row['digest'], row['player']): row for row in views}
+    for row in views:
+        digest = row['digest']
+        if digest in opponents:
+            continue
+        pair = row.get('observed_match_players', ())
+        items = [eligible.get((digest, player)) for player in pair]
+        if (len(items) == 2 and all(item is not None and 'first_game_status' in item
+                and (not want_series or 'series' in item) for item in items)):
+            opponents[digest] = [dict(item) for item in items]
+    missing = digests - opponents.keys()
+    if not missing:
+        return opponents
+    # Anchor digests come only from already eligible, source-present G1 rows.
+    anchors = {row.get('classification_source_digest') for row in views
+               if row['digest'] in missing and row.get('classification_source_digest')}
+    wanted = sorted(missing | anchors)
+    others = []
+    for start in range(0, len(wanted), 400):
+        chunk = wanted[start:start + 400]
         marks = ','.join('?' for _ in chunk)
-        for row in db.execute(
-                'SELECT v.digest,v.player,v.build,b.deck_type,b.classification_source,b.series_status,'
-                'b.main_complete,b.extra_complete FROM stat_views v JOIN stat_builds b '
-                'ON b.fingerprint=v.build WHERE v.digest IN (%s)' % marks, chunk):
-            others[(row['digest'], row['player'])] = dict(row)
-    if filters.opponent_series:
-        annotate(db, list(others.values()), catalog)
-    for row in others.values():
-        opponents.setdefault(row['digest'], []).append(row)
+        others.extend(dict(row) for row in db.execute(
+            'SELECT v.digest,v.player,v.build,b.deck_type,b.classification_source,b.series_status,'
+            'b.main_complete,b.extra_complete FROM stat_views v JOIN stat_builds b '
+            'ON b.fingerprint=v.build WHERE v.digest IN (%s)' % marks, chunk))
+    if want_series:
+        annotate(db, others, catalog)
+    inherit_first_game_types(db, others)
+    for row in others:
+        if row['digest'] in missing:
+            opponents.setdefault(row['digest'], []).append(row)
     return opponents
 
 

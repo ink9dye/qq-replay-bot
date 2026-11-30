@@ -1,0 +1,91 @@
+{
+  "changed_runtime_files": 16,
+  "all_current_runtime_syntax_passed": true,
+  "current_cases": 14,
+  "all_current_cases_have_passing_evidence": true,
+  "production_deployed": false,
+  "live_acceptance": false,
+  "evidence": {
+    "g1": "tests.log; recording-case.log",
+    "quality": "quality-counts.log (two quality cases)",
+    "same_snapshot": "same-snapshot-case.log; same-snapshot-results.json",
+    "positive_opening": "controlled-opening-case.log; controlled-opening-results.json",
+    "affected_old_format": "schema-quality-case.log"
+  },
+  "verification_discipline": "Old passing groups referenced; failed fixture cases and the schema case affected by the new quality flag alone rerun. No counter tests, live API tests or health checks repeated.",
+  "preserve_user_provided_sha16": {
+    "bot/watch_devices.py": "f6d617823ce3062e",
+    "bot/game_counts.py": "28616855fa1882b3",
+    "bot/service.py": "ae1efa05acae7fbd"
+  },
+  "counter_results": "7 passed cases and production acceptance referenced from CURRENT_STATE; not rerun",
+  "quota_start_week_used": 64,
+  "quota_end_week_used": 65,
+  "five_hour_window_available": false,
+  "manifest": {
+    "bot/card_statistics.py": {
+      "before": "75eee38904a5510a018262e3957adf4a3e61b07eb32aa1c3c6b3bb3bfddf65b1",
+      "after": "814642a4c06029d746d836c5c4372e70073ef6498abad399ce322ab5b1c5f999"
+    },
+    "bot/card_winrate.py": {
+      "before": "f3007f38c54a3c7299bc00f4c2ab6e6c87472d269e68c8bd52fb2f864693b225",
+      "after": "c0233e4ba4a0aee72530222a0dc6e0d8cab5c27704b23032a8abdc78d4e93cc0"
+    },
+    "bot/eligible_snapshot.py": {
+      "before": "df332e9f6527ce3ce79ba8b6f44884474b81e7a7e2c5d5f2a16682572c9291c5",
+      "after": "71442e5b26b4139daee26535354f72a2f6a4f1d3028f4ebe91d43bd08aec1ad0"
+    },
+    "bot/game_winrate.py": {
+      "before": "283bac90bce9a1ec93b67f3e52ced7e42741528f013e221a14dad01138cca501",
+      "after": "80bf393379a7b2625c11e7717df09058d8657f5497a90c459caa6c26069be959"
+    },
+    "bot/qq_card_cache.py": {
+      "before": "ea3124ef0968c25e947bec0b43592a4f8fec1d92e6a5b92dbe9f2a83b4932a8d",
+      "after": "c7e339e138bf4609627b8c61a240c0ef21f7968b9dc25fe8fa135b44cb8c02de"
+    },
+    "bot/qq_winrate_basis.py": {
+      "before": "69c85ff641d6b304226e4a9aeeea63548f0f4960bbaf3464847018024bd38a8d",
+      "after": "fc98bb0368ba2503e137d81a2f64250758732bf04a5eb2a8000d72f8673e9d6d"
+    },
+    "bot/replay_api.py": {
+      "before": "3524c21f51a7b73c5b1bd0ed96c31ee2f9b2839fec527e36ddac5d796ced4363",
+      "after": "858e67c840e52cb40dae940f584f4a6e93c689abeed5b03699a6e8729e7c69df"
+    },
+    "bot/statistics_card_report.py": {
+      "before": "caf46ba72dcc80620ccae0f26abba6a7ec3414c95cce330e050235711e7424d2",
+      "after": "bdad9d3f3e9243abf9f6c049f73fe35c60e4a02099a9a69d4d1c208790eb453a"
+    },
+    "bot/statistics_match_identity.py": {
+      "before": "00b7bbcc3867ceacb7dd471db76bdd2281bc96ca2e51e9dc9a21355bc3061a1f",
+      "after": "11f71c31e36e8f6f6f00cfe8b50cc1dd78063a01377a158c6f8fbea7996caaa8"
+    },
+    "bot/statistics_matrix.py": {
+      "before": "dc72a67d5afb1f21ee5231c0463d8b38aef443a13663eb33c8cd08f1658b787b",
+      "after": "30aba9ed352bdd6e82bd1c3217573534a4a769073a88766cb874c39b1e893d93"
+    },
+    "bot/statistics_quality.py": {
+      "before": "8883025abd0c5455e8ba61905eed57f9fb95ee7edc828ad8821226c7c5262436",
+      "after": "e6260133c690f6c228f4e143bcf2c285a6e5980a8296bd2ffb27814b8671bc5e"
+    },
+    "bot/statistics_recording_filters.py": {
+      "before": "8766dd5ea1235badc61c2ffb7e40becf0ef44dc1e36832075af96b7a40e796e2",
+      "after": "c908156fad0878c84faa5c643082cd671509b93c43c7731a0d74c108b8b67949"
+    },
+    "bot/statistics_recording_names.py": {
+      "before": "41e119b77cba4c29df2fc69093c7c2b11b9e7b7991722218835472e5d9b7f4e2",
+      "after": "be85eb46714cad455369b83f94d3147b5ac30fbd1e1b79abc8cf5edf6dd1e86c"
+    },
+    "bot/statistics_refresh.py": {
+      "before": "9c9cde5455ae2b9d527226279900c4ea1ce8f54e0ee579734590f20931624f48",
+      "after": "edcd508d85bce48bbe96b4430eb0a19e7996222c55c143f02bce35bcf53ec7a4"
+    },
+    "bot/statistics_report_intermediate.py": {
+      "before": "52111cdc52e517ef654bc4b9ed7838b6909def4c6b62ba724094fb0d05e62a94",
+      "after": "221c123861e2629e890d0e603542a1221dc3ecfd2ae286121c8f46445c13bce4"
+    },
+    "bot/top100.py": {
+      "before": "da2e07ac941535ce3dd58e83dce7ab6c93e4a7deb32e89dc6f14183f657c2903",
+      "after": "08699ca3bab75b33fd66a3376a9ba048d013e22830ad652d43382016ade95dd1"
+    }
+  }
+}

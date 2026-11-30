@@ -686,13 +686,37 @@ class ReplayStore:
         return cls._unique_names(names)[:4]
 
     @staticmethod
-    def _player_deck(player: str, games: list[dict]) -> str:
-        """Match label follows the earliest identified game (game 1 first), like the player page."""
-        for game in sorted(games, key=lambda g: (g.get("game_no") or 999, g.get("recorded_at") or 0.0)):
-            for view in game["views"]:
-                if view["player"].strip() == player and view["deck"]:
-                    return view["deck"]
-        return ""
+    def _first_game_views(games: list[dict]) -> dict:
+        """Adapt the already explicit match grouping to the shared G1 selector."""
+        from .statistics_match_identity import first_game_rows
+        rows, metadata, pairs = [], {}, {}
+        for game in games:
+            digest = game['digest']
+            number = game.get('game_no') or 0
+            metadata[digest] = ('replay-match', number, number > 0)
+            pairs[digest] = {view['player'].strip() for view in game['views']}
+            rows.extend(dict(view, player=view['player'].strip(), digest=digest,
+                             deck_type=view.get('deck')) for view in game['views'])
+        anchors = first_game_rows(rows, dict(metadata=metadata, pairs=pairs))
+        return {key[0]: dict(anchor, deck=anchor.get('deck_type') or '')
+                for key, anchor in anchors.items() if anchor is not None}
+
+    @classmethod
+    def _player_deck(cls, player: str, games: list[dict]) -> str:
+        return cls._first_game_views(games).get(player, {}).get("deck") or ""
+
+    @staticmethod
+    def _match_game(game: dict, players: list[str], first_views: dict) -> dict:
+        """Project G1 labels for delivery; retain the stored replay and per-game facts."""
+        views = []
+        for view in game["views"]:
+            first = first_views.get(view["player"].strip(), {})
+            views.append(dict(view, deck=first.get("deck") or "", series=first.get("series") or []))
+        labels = [first_views.get(player, {}).get("deck") or "未知" for player in players[:2]]
+        label = safe_part(" vs ".join(labels), "构筑未知", 120)
+        original = Path(game["name"])
+        stem = re.sub(r"\s*【[^【】]*】\s*$", "", original.stem)
+        return dict(game, views=views, name=stem + "【" + label + "】" + original.suffix)
 
     # ---- 检索/详情 -----------------------------------------------------
     def search_matches(self, *, player: str = "", opponent: str = "", deck: str = "",
@@ -799,7 +823,9 @@ class ReplayStore:
         folder = self.folder_name(match)
         item["folder"] = folder
         if with_games:
-            item["games"] = [self._public_game(game) for game in match["games"]]
+            first_views = self._first_game_views(match["games"])
+            item["games"] = [self._public_game(self._match_game(game, players, first_views))
+                             for game in match["games"]]
         return item
 
     @staticmethod
@@ -815,7 +841,7 @@ class ReplayStore:
         )
 
     def folder_name(self, match: dict) -> str:
-        """下载目录名：日期_玩家_卡组_vs_玩家_卡组；卡组未知时省略，不改原始 .yrp 名。"""
+        """下载目录名：日期_玩家_卡组_vs_玩家_卡组；卡组未知时省略。"""
         stamp = datetime.fromtimestamp(match["start"] or match["end"]).strftime("%Y%m%d-%H%M")
         parts = []
         for name in match["players"][:2]:
@@ -864,8 +890,10 @@ class ReplayStore:
         item = self.public_match(match, with_games=True)
         folder = item["folder"]
         buffer = io.BytesIO()
+        first_views = self._first_game_views(match["games"])
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
             for game in match["games"]:
+                game = self._match_game(game, match["players"], first_views)
                 path = self.safe_path(game["path"])
                 if path is None or not path.is_file():
                     continue

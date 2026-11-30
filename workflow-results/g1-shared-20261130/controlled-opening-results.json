@@ -1,0 +1,36 @@
+{
+  "code": 14558127,
+  "quality_enabled": true,
+  "rank_scope": [
+    "200",
+    "200"
+  ],
+  "split": "all",
+  "snapshot": {
+    "built_at": 1796046721.37037,
+    "age": 1099.0,
+    "stale": false,
+    "derived": false,
+    "revision_delta": 28,
+    "new_builds": 28
+  },
+  "sample_matches": 4,
+  "sample_views": 20,
+  "source_population_views": 7324,
+  "source_population_games": 3662,
+  "positive_conditions": {
+    "used": {
+      "qq_player_views": 2,
+      "web_player_views": 2,
+      "web_unique_small_games": 2
+    },
+    "opening": {
+      "qq_player_views": 1,
+      "web_player_views": 1,
+      "web_unique_small_games": 1
+    }
+  },
+  "qq_valid_used_views": 20,
+  "qq_valid_opening_views": 20,
+  "boundary": "Controlled opening/used fact fixture over frozen rows; counts are test data, not observed production facts"
+}

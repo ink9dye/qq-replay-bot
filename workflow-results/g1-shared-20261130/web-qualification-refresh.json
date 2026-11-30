@@ -1,0 +1,41 @@
+{
+  "products": [
+    {
+      "phase": "eligible",
+      "path": "/tmp/ygobot-g1-release-20261130/prepared/cache/eligible-views-200-200.sqlite3",
+      "destination": "/opt/ygobot/data/cache/eligible-views-200-200.sqlite3",
+      "rows": 5990,
+      "built_at": 1796052291.8540702,
+      "version": 4,
+      "rank_membership_version": "542661793633920d78a3cae52d2aedf9b4868f0a09c565cb43c45309f590e112",
+      "quality_enabled": true,
+      "reuse": "membership changed; one budgeted existing-module build, not a request fallback",
+      "seconds": 44.805,
+      "state": "prepared"
+    },
+    {
+      "phase": "card-report",
+      "path": "/tmp/ygobot-g1-release-20261130/prepared/cache/card-report-200-200-min10.json",
+      "destination": "/opt/ygobot/data/cache/card-report-200-200-min10.json",
+      "format_version": 2,
+      "quality_enabled": true,
+      "rank_membership_version": "542661793633920d78a3cae52d2aedf9b4868f0a09c565cb43c45309f590e112",
+      "bytes": 53018,
+      "seconds": 15.565,
+      "state": "prepared"
+    },
+    {
+      "phase": "matrix",
+      "path": "/tmp/ygobot-g1-release-20261130/prepared/cache/matrix-200-200.json",
+      "destination": "/opt/ygobot/data/cache/matrix-200-200.json",
+      "format_version": 2,
+      "quality_enabled": true,
+      "rank_membership_version": "542661793633920d78a3cae52d2aedf9b4868f0a09c565cb43c45309f590e112",
+      "bytes": 561907,
+      "seconds": 0.885,
+      "state": "prepared"
+    }
+  ],
+  "backup": "/opt/ygobot/data/config-backups/g1-shared-20261130-230531/web-qualification-refresh",
+  "published_at": 1796052355.4609632
+}

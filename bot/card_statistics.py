@@ -105,19 +105,18 @@ def _interval(wins, games):
     return [max(0.0, mid - radius), min(1.0, mid + radius)]
 
 
-def _opponent_rows(db, digests):
-    """按候选 digest 一次取回对手玩家与卡组；不扫全表。"""
-    result = {}
-    digests = sorted(set(digests))
-    for start in range(0, len(digests), 400):
-        chunk = digests[start:start + 400]
-        marks = ','.join('?' for _ in chunk)
-        for row in db.execute(
-                'SELECT v.digest,v.player,b.deck_type FROM stat_views v '
-                'JOIN stat_builds b ON b.fingerprint=v.build '
-                'WHERE v.digest IN (' + marks + ')', chunk):
-            result.setdefault(row['digest'], []).append(dict(row))
-    return result
+def _opponent_rows(db, digests, *, views=()):
+    """Reuse the report's G1 grouping without changing per-game card facts."""
+    from .statistics_card_report import _report_opponents
+    wanted = set(digests)
+    selected = [row for row in views if row['digest'] in wanted]
+    covered = {row['digest'] for row in selected}
+    # Old direct callers supply only digests; G1 can identify itself, while
+    # post-side rows without an eligible anchor remain explicitly unknown.
+    for digest in wanted - covered:
+        selected.extend(dict(row) for row in db.execute(
+            'SELECT digest,player FROM stat_views WHERE digest=?', (digest,)))
+    return _report_opponents(db, selected, None, Filters())
 
 
 def matchups(db, selected, facts, partition='main', limit=MATCHUP_LIMIT,
@@ -139,7 +138,7 @@ def matchups(db, selected, facts, partition='main', limit=MATCHUP_LIMIT,
     # QQ 前200入口已在 eligible_views 中验证双方人口；网页默认仍校验前100。
     top100 = None if prefiltered_population else {row[0] for row in db.execute('SELECT player FROM stat_current_top100')}
     if opponents is None:
-        opponents = _opponent_rows(db, {row['digest'] for row in selected})
+        opponents = _opponent_rows(db, {row['digest'] for row in selected}, views=selected)
     groups = {}
     base = dict(games=0, wins=0, losses=0, draws=0, unknown_outcome=0)
     unknown_deck = 0
@@ -248,20 +247,10 @@ def query(db,replay_root,code,partition,now,filters=None,matchups_enabled=False,
     basis=eligible_views(db,replay_root,now,f.internal_only,f.scope,series_catalog,
                          annotate_series=bool(f.series))
     candidates=basis['views']
-    others = {}
+    opponents = {}
     if f.opponent_types or f.opponent_series or f.opponent_no60:
-        digests = sorted({row['digest'] for row in candidates})
-        for start in range(0, len(digests), 400):
-            chunk = digests[start:start + 400]
-            marks = ','.join('?' for _ in chunk)
-            for r in db.execute('SELECT v.digest,v.player,v.build,b.deck_type,b.classification_source,b.series_status,b.main_complete,b.extra_complete '
-                                'FROM stat_views v JOIN stat_builds b ON b.fingerprint=v.build '
-                                'WHERE v.digest IN (' + marks + ')', chunk):
-                others[(r['digest'], r['player'])] = dict(r)
-        if f.opponent_series:
-            annotate(db, list(others.values()), series_catalog)
-    opponents={}
-    for row in others.values():opponents.setdefault(row['digest'],[]).append(row)
+        from .statistics_card_report import _report_opponents
+        opponents = _report_opponents(db, candidates, series_catalog, f)
     placeholders=','.join('?' for _ in codes)
     selected=[]
     filter_exclusions={key:0 for key in ('deck_type','series','opponent_type','opponent_series','first_player','start_at','end_at')}

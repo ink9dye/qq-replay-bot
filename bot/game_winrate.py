@@ -111,7 +111,7 @@ def _compute(database, replay_root, now, player):
                 elif outcome == "loss":
                     session["losses"] += 1
 
-        opponents = _opponent_rows(db, {row["digest"] for row in rows})
+        opponents = _opponent_rows(db, {row["digest"] for row in rows}, views=rows)
         matches = {}
         for deck in _popular_decks(db, replay_root, now)[:POPULAR_LIMIT]:
             matches[deck["deck_type"]] = dict(deck_type=deck["deck_type"],

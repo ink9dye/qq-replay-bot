@@ -44,7 +44,7 @@ class QueryRefresh:
     def _path(self,key):
         if key[0] == 'card-report':
             key = ('card-report-v2', *key[1:])
-        name=hashlib.sha256(json.dumps(key,ensure_ascii=False).encode()).hexdigest()
+        name=hashlib.sha256(json.dumps(('g1-types-v1', key),ensure_ascii=False).encode()).hexdigest()
         if key[0] in ('card-options','deck-options'):name='labels-'+name
         return self.directory/(name+'.json')
 

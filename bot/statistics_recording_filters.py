@@ -20,7 +20,7 @@ def snapshot(db,root,now,include_opponents=False,annotate_series=True,with_facts
     """
     with measure('recordings_eligible_ms'):
         options={'reuse_context':True} if reuse_context else {}
-        basis=eligible_views(db,root,now,annotate_series=False,**options)
+        basis=eligible_views(db,root,now,annotate_series=annotate_series,**options)
     rows=basis['views']
     if row_filter is not None:
         rows=[row for row in rows if row_filter(row)]
@@ -40,9 +40,6 @@ def snapshot(db,root,now,include_opponents=False,annotate_series=True,with_facts
                     # same dictionaries later filtered by _query, including metadata.
                     ids.setdefault((r['digest'],r['player']),dict(r))
             basis['_opponent_views']=ids
-    if annotate_series:
-        from .card_series import reference as series_reference,annotate as annotate_series
-        annotate_series(db,list(ids.values()),series_reference(db))
     # Default recording filters never use card facts: defer the equivalence lookup
     # until a card is actually inspected, retaining exactly the same mapping.
     mapping=None
@@ -74,17 +71,21 @@ def snapshot(db,root,now,include_opponents=False,annotate_series=True,with_facts
                 if f['used']==1 and code in all_carried.get(row['build'],set()):used[key].add(code)
         basis['_all_carried']=all_carried
         basis['_facts_present']=facts_present
-    opponents={}
-    for chunk in _chunks(digests):
-        marks=','.join('?' for _ in chunk)
-        for r in db.execute('SELECT v.digest,v.player,b.deck_type FROM stat_views v '
-                            'JOIN stat_builds b ON b.fingerprint=v.build '
-                            f'WHERE v.digest IN ({marks})',chunk):
-            opponents.setdefault(r['digest'],[]).append(dict(r))
+    from .statistics_card_report import _report_opponents
+    from .card_statistics import Filters
+    from .card_series import reference as series_reference
+    opponents = _report_opponents(db, basis['views'], series_reference(db), Filters(),
+                                  with_series=annotate_series)
     for row in rows:
-        other=[r for r in opponents.get(row['digest'],[])if r['player']!=row['player']]
-        row['opponent']=other[0]['player']if len(other)==1 else None
-        row['opponent_deck_type']=other[0]['deck_type']if len(other)==1 else None
+        other=[r for r in opponents.get(row['digest'],[]) if r['player']!=row['player']]
+        row['opponent']=other[0]['player'] if len(other)==1 else None
+        row['opponent_deck_type']=other[0]['deck_type'] if len(other)==1 else None
+    for key, observed in ids.items():
+        normalized = next((item for item in opponents.get(key[0], ()) if item['player'] == key[1]), None)
+        if normalized is not None:
+            for field in ('deck_type', 'series', 'series_status', 'series_origin', 'series_membership'):
+                if field in normalized:
+                    observed[field] = normalized[field]
     return basis,rows,draws,used,carried,canonical
 
 
@@ -303,8 +304,8 @@ def _query(db,root,now,args,limit=2000,ranges=None):
                 if not row.get('opponent_current_rank') and row.get('opponent') in extra:
                     row['opponent_current_rank']=extra[row['opponent']]
     for row in rows:
-        row['deck_type']=row.get('match_deck_type')or row['deck_type']
-        row['opponent_deck_type']=row.get('opponent_match_deck_type')or row['opponent_deck_type']
+        row['deck_type']=row.get('match_deck_type')
+        row['opponent_deck_type']=row.get('opponent_match_deck_type')
     # 局面多选：主卡局/Side局 × 先攻/后攻（另含先后攻未知）。
     phases=list(dict.fromkeys(v for v in args.get('phase',[]) if v))
     if phases:

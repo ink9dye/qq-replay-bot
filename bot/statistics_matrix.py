@@ -93,22 +93,23 @@ def deck_order(labels,usage):
     return sorted(labels,key=lambda label:(label is None,-usage.get(label,0),label or ''))
 
 
-def matching_views(db,basis):
-    opponents={}
-    for row in db.execute('SELECT v.digest,v.player,b.deck_type FROM stat_views v JOIN stat_builds b ON b.fingerprint=v.build'):
-        opponents.setdefault(row['digest'],[]).append(dict(row))
-    # 行和列都使用 eligible_views 归一后的 deck_type（同场首局命名）。
-    # 对手不在本次有效视角集合时退回其本局原始构筑标签。
-    labels={(view['digest'],view['player']):view['deck_type'] for view in basis['views']}
+def matching_views(db, basis):
+    from .statistics_card_report import _report_opponents
+    from .card_statistics import Filters
+    opponents = _report_opponents(db, basis['views'], None, Filters())
     for row in basis['views']:
-        other=[p for p in opponents.get(row['digest'],[]) if p['player']!=row['player']]
-        if len(other)!=1:continue
-        opponent=other[0]['player']
-        yield row,labels.get((row['digest'],opponent),other[0]['deck_type']),opponent
+        other = [item for item in opponents.get(row['digest'], ()) if item['player'] != row['player']]
+        if len(other) == 1:
+            yield row, other[0]['deck_type'], other[0]['player']
 
 
 def query(db,replay_root,now,rows=(),columns=(),first_player=None,internal_only=False,include_samples=True,cell_groups=None):
-    basis=eligible_views(db,replay_root,now,internal_only,annotate_series=False)
+    from .eligible_snapshot import report_basis
+    from .card_series import reference
+    from .card_statistics import Filters
+    basis=report_basis(db,replay_root,now,Filters(internal_only=internal_only),reference(db))
+    if basis is None:
+        basis=eligible_views(db,replay_root,now,internal_only,annotate_series=False)
     groups={};selected=[]
     for row,column,opponent in matching_views(db,basis):
         label=row['deck_type']

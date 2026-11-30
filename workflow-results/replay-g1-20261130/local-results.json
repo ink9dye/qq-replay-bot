@@ -1,0 +1,15 @@
+{
+  "python": "3.12.14",
+  "syntax_files": 2,
+  "tests": 6,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "baseline_lf_sha256": "3524c21f51a7b73c5b1bd0ed96c31ee2f9b2839fec527e36ddac5d796ced4363",
+  "candidate_lf_sha256": "0032295d6ac4601c571337de609d5981ea78c15ff47888fce2b7f0a73b5bde43",
+  "production_deployed": false,
+  "live_acceptance": false,
+  "sample": "reported downloaded match, offline ZIP only",
+  "quota_start_week_used": 63,
+  "five_hour_window_available": false
+}

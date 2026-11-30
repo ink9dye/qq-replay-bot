@@ -1,0 +1,66 @@
+{
+  "products": [
+    {
+      "phase": "eligible",
+      "path": "/tmp/ygobot-g1-release-20261130/prepared/cache/eligible-views-200-200.sqlite3",
+      "destination": "/opt/ygobot/data/cache/eligible-views-200-200.sqlite3",
+      "rows": 5814,
+      "built_at": 1796051231.1456249,
+      "version": 4,
+      "rank_membership_version": "efca9c209773ae37eca84d7be0d18b4d4b980a40ea77e916f025f4bd30b3f092",
+      "quality_enabled": true,
+      "reuse": "existing compatible source product, labels normalized; source age retained",
+      "seconds": 1.421,
+      "state": "prepared"
+    },
+    {
+      "phase": "basis",
+      "path": "/tmp/ygobot-g1-release-20261130/prepared/cache/qq-winrate-basis.sqlite3",
+      "destination": "/opt/ygobot/data/cache/qq-winrate-basis.sqlite3",
+      "rows": 5814,
+      "popular": 5,
+      "version": 2,
+      "built_at": 1796051231.1456249,
+      "rank_membership_version": "efca9c209773ae37eca84d7be0d18b4d4b980a40ea77e916f025f4bd30b3f092",
+      "quality_enabled": true,
+      "seconds": 21.833,
+      "state": "prepared"
+    },
+    {
+      "phase": "card",
+      "path": "/tmp/ygobot-g1-release-20261130/prepared/cards/14558127.json.gz",
+      "destination": "/opt/ygobot/data/cache/qq-card-winrate/14558127.json.gz",
+      "code": 14558127,
+      "schema": 4,
+      "quality_enabled": true,
+      "rank_membership_version": "efca9c209773ae37eca84d7be0d18b4d4b980a40ea77e916f025f4bd30b3f092",
+      "generated_at": 1796051778.9545264,
+      "seconds": 30.717,
+      "state": "prepared"
+    },
+    {
+      "phase": "card-report",
+      "path": "/tmp/ygobot-g1-release-20261130/prepared/cache/card-report-200-200-min10.json",
+      "destination": "/opt/ygobot/data/cache/card-report-200-200-min10.json",
+      "format_version": 2,
+      "quality_enabled": true,
+      "rank_membership_version": "efca9c209773ae37eca84d7be0d18b4d4b980a40ea77e916f025f4bd30b3f092",
+      "bytes": 51153,
+      "seconds": 10.591,
+      "state": "prepared"
+    },
+    {
+      "phase": "matrix",
+      "path": "/tmp/ygobot-g1-release-20261130/prepared/cache/matrix-200-200.json",
+      "destination": "/opt/ygobot/data/cache/matrix-200-200.json",
+      "format_version": 2,
+      "quality_enabled": true,
+      "rank_membership_version": "efca9c209773ae37eca84d7be0d18b4d4b980a40ea77e916f025f4bd30b3f092",
+      "bytes": 552180,
+      "seconds": 0.468,
+      "state": "prepared"
+    }
+  ],
+  "backup": "/opt/ygobot/data/config-backups/g1-shared-20261130-230531/qualification-refresh",
+  "published_at": 1796052041.2047207
+}

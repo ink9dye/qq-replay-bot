@@ -968,6 +968,9 @@ class StatisticsPortal:
             suffix = '-min10' if args.get('min', ['0'])[0] == '10' else ''
             path = self.database.parent / 'cache' / ('card-report-%s-%s' % scope + suffix + '.json')
             item = json.loads(path.read_text(encoding='utf8'))
+            from .statistics_quality import cache_compatible
+            if not cache_compatible(item, self.database, version=2):
+                return None
             saved = float(item['saved'])
             if not 0.0 <= float(self.clock()) - saved <= PRECOMPUTED_CARD_REPORT_SECONDS:
                 return None
@@ -998,6 +1001,9 @@ class StatisticsPortal:
         try:
             path = self.database.parent / 'cache' / ('matrix-%s-%s.json' % scope)
             item = json.loads(path.read_text(encoding='utf8'))
+            from .statistics_quality import cache_compatible
+            if not cache_compatible(item, self.database, version=2):
+                return None
             saved = float(item['saved'])
             if not 0.0 <= float(self.clock()) - saved <= PRECOMPUTED_MATRIX_SECONDS:
                 return None

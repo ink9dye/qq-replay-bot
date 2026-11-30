@@ -37,7 +37,7 @@ import sys
 import zlib
 from pathlib import Path
 
-VERSION = 3
+VERSION = 4
 FRESH_AGE = 1500.0         # 25 分钟：定时器 10 分钟一轮，连续两轮被守卫跳过才到点
 NOTE_AGE = 300.0           # 5 分钟：超过它就在结果里标注实际数据时间
 MAX_AGE = 6 * 3600.0       # 6 小时：刷新失败时仍可展示的上限，响应会标注数据时间
@@ -274,10 +274,10 @@ def _drift(meta, anchors, catalog):
     return dict(revision_delta=revision_delta, new_builds=new_builds)
 
 
-def _quality_enabled():
+def _quality_enabled(database=None):
     try:
         from . import statistics_quality
-        return bool(statistics_quality.enabled())
+        return bool(statistics_quality.enabled(database))
     except Exception:
         return False
 
@@ -342,7 +342,7 @@ def _load_from(db, now, filters, catalog=None, name=FILE_NAME, *, metadata_only=
 
         if getattr(filters, 'scope', 'default') != 'default':
             return reject('business_scope')
-        if bool(meta.get('quality_enabled')) != _quality_enabled():
+        if meta.get('quality_enabled') is not _quality_enabled(database):
             return reject('quality')
         anchors = _anchors(db, now)
         roster = anchors['roster']
@@ -506,7 +506,7 @@ def build(db, replay_root, now, scope=DEFAULT_SCOPE, internal_only=False):
         from .card_series import reference, annotate
         catalog = reference(db)
         basis = eligible_views(db, replay_root, now, internal_only, 'default', catalog,
-                               annotate_series=False, with_diagnostics=False)
+                               annotate_series=False, with_diagnostics=False, reuse_context=True)
         rows = basis['views']
         # Resolve eligibility first, then annotate only retained builds. Match
         # inheritance can change classification_source, so series annotation
@@ -526,6 +526,8 @@ def build(db, replay_root, now, scope=DEFAULT_SCOPE, internal_only=False):
         for row, annotation in zip(rows, annotations):
             for key in ('series', 'series_status', 'series_origin', 'series_membership'):
                 row[key] = annotation[key]
+        from .statistics_match_identity import inherit_first_game_types
+        inherit_first_game_types(db, rows, context=basis['identity'])
     roster, revision = _live_state(db, now)
     anchors = _anchors(db, now)
     if '200' in scope and rank_version != anchors['rank_membership_version']:

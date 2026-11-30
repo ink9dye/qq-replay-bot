@@ -111,10 +111,14 @@ def rebuild_guard():
 
 def artifact_age(path):
     try:
+        from bot.statistics_quality import cache_compatible
+        item = json.loads(path.read_text(encoding='utf-8'))
+        database = path.parent.parent / 'bot.sqlite3'
+        if not cache_compatible(item, database, version=2):
+            return None
         if '200' in path.stem.split('-'):
             from bot.statistics_rank_scope import membership_matches
-            item = json.loads(path.read_text(encoding='utf-8'))
-            if not membership_matches(path.parent.parent / 'bot.sqlite3', json.loads(item['body'])):
+            if not membership_matches(database, json.loads(item['body'])):
                 return None
         return time.time() - path.stat().st_mtime
     except (OSError, ValueError, KeyError, TypeError):
@@ -160,14 +164,15 @@ def compute_matrix(db, replay_root, own, opponent, cell_groups=None):
 
 
 def write_atomic(path, own, opponent, body, saved):
+    from bot.statistics_quality import enabled
     if '200' in (own, opponent):
         from bot.statistics_rank_scope import membership_matches
         if not membership_matches(path.parent.parent / 'bot.sqlite3', json.loads(body)):
             raise OSError('rank_membership_changed_during_build')
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.json.tmp')
-    temporary.write_text(json.dumps(dict(version=1, own=own, opponent=opponent,
-                                         saved=saved, status=200, body=body),
+    temporary.write_text(json.dumps(dict(version=2, own=own, opponent=opponent,
+                                         saved=saved, status=200, body=body, quality_enabled=enabled(path.parent.parent / 'bot.sqlite3')),
                                     ensure_ascii=False), encoding='utf-8')
     os.chmod(temporary, 0o600)
     os.replace(temporary, path)

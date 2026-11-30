@@ -16,7 +16,7 @@ import zlib
 from contextlib import closing
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2
 FILE_NAME = 'qq-winrate-basis.sqlite3'
 MAX_AGE = 60 * 60.0
 _LOADED = {'path': None, 'stamp': None, 'payload': None}
@@ -106,7 +106,9 @@ def build(database, replay_root, now):
         if rank_version != membership_version(db, now):
             raise ValueError('rank_membership_changed_during_build')
     rows = [row for row in rows if float(row.get('expires_at') or 0) > float(now)]
+    from .statistics_quality import enabled
     meta = dict(built_at=float(now), scope=['200', '200'], check_files=False,
+                quality_enabled=enabled(database),
                 rank_membership_version=rank_version,
                 members=list(members), revision=revision, builds_rowid=builds_rowid,
                 exclusions=exclusions, views=len(rows), popular=len(popular),
@@ -137,6 +139,9 @@ def load(database, now):
         _LOADED.update(path=str(target), stamp=stamp, payload=payload)
     meta = payload.get('meta') or {}
     if meta.get('version') != VERSION or meta.get('scope') != ['200', '200']:
+        return None
+    from .statistics_quality import cache_compatible
+    if not cache_compatible(meta, database):
         return None
     built = meta.get('built_at')
     if not isinstance(built, (int, float)) or not 0 <= float(now) - float(built) <= MAX_AGE:
