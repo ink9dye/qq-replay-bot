@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh QQ winrate 200:200 basis every 30 minutes
+
+[Timer]
+OnCalendar=*-*-* *:17,47:00
+AccuracySec=30s
+Persistent=false
+Unit=ygobot-qq-winrate-basis.service
+
+[Install]
+WantedBy=timers.target

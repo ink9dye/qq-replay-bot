@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh QQ player build cache every 15 minutes
+
+[Timer]
+OnBootSec=10min
+OnCalendar=*-*-* *:09,24,39,54:00
+AccuracySec=30s
+Persistent=false
+Unit=ygobot-qq-profile-refresh.service
+
+[Install]
+WantedBy=timers.target

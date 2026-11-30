@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily local card library / release date check from ygocdb
+
+[Timer]
+OnCalendar=*-*-* 04:32:00
+AccuracySec=60s
+Persistent=false
+Unit=ygobot-card-library-refresh.service
+
+[Install]
+WantedBy=timers.target

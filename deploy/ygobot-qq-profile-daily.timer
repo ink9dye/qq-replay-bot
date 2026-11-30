@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily QQ player winrate/side cache at 03:20
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+AccuracySec=60s
+Persistent=false
+Unit=ygobot-qq-profile-daily.service
+
+[Install]
+WantedBy=timers.target

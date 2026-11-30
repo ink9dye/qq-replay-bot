@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""低峰预计算卡片统计默认视图（100/100、200/200）到 data/cache/。
+"""低峰预计算前 200 内战卡片统计与矩阵到 data/cache/。
 
 只写 data/cache/card-report-<own>-<opp>.json，不写数据库、不改统计口径。
-参数与页面默认一致：seat=all、metric=opening、threshold=1、min=0、sort=rate、
+基础视图参数：seat=all、metric=opening、threshold=1、min=0、sort=rate、
 partition=auto、limit=500、四个 phase；任何筛选请求仍走实时计算。
 200/200 默认每 45 分钟才重算一次（--heavy-interval），减少单轮 60 秒负载。
 """
@@ -17,6 +17,8 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
+from contextlib import closing
+from heapq import nlargest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -25,6 +27,7 @@ if str(ROOT) not in sys.path:
 from bot import statistics_card_report as card_report  # noqa: E402
 from bot import statistics_matrix as matrix_report  # noqa: E402
 from bot.card_statistics import Filters  # noqa: E402
+from bot.statistics_matrix_cell import publish_cell_basis, query as query_cell  # noqa: E402
 from bot.statistics_rank_scope import scoped_query  # noqa: E402
 
 PSI_MAX = 50.0
@@ -36,11 +39,13 @@ PAUSE_FILE = Path('/run/ygobot-batch-pause')
 REBUILD_LIMITS = dict(available_mb=200, psi=80.0, load=4.0)
 NORMAL_INTERVAL = 1800
 PHASES = ('main_first', 'main_second', 'side_first', 'side_second')
-# 页面默认范围是 100:all（前端 self_range=100、opponent_range=all），
-# 它也必须有成品，否则默认页每次都要从零算。
-SCOPES = (('100', 'all'), ('100', '100'), ('200', '200'))
+# 后台只生成前 200 内战，较窄范围从共用资格底座筛选。
+SCOPES = (('200', '200'),)
 HEAVY_SCOPES = (('200', '200'),)
 MATRIX_SCOPES = (('200', '200'),)
+# 守卫/生成失败退出码：systemd 按 Restart=on-failure + RestartSec 重试，
+# 而不是把这一轮的任务丢掉等下一个 2 小时 tick（与 deck-pie 75-wait-retry 同一模式）。
+EX_TEMPFAIL = 75
 
 
 def available_mb():
@@ -135,17 +140,17 @@ def log(path, message):
         pass
 
 
-def compute(db, replay_root, own, opponent):
+def compute(db, replay_root, own, opponent, min_games=0):
     filters = Filters((), (), (), (), None, False, deck_contains=True)
     value = scoped_query((own, opponent), lambda: card_report.query(
         db, replay_root, time.time(), filters=filters, metric='opening', threshold='1',
-        min_games=0, sort='rate', partition='auto', limit='500', phases=PHASES))
+        min_games=min_games, sort='rate', partition='auto', limit='500', phases=PHASES))
     return json.dumps(value, ensure_ascii=False)
 
 
-def compute_matrix(db, replay_root, own, opponent):
+def compute_matrix(db, replay_root, own, opponent, cell_groups=None):
     value = scoped_query((own, opponent), lambda: matrix_report.query(
-        db, replay_root, time.time(), (), (), None, False, include_samples=False))
+        db, replay_root, time.time(), (), (), None, False, include_samples=False, cell_groups=cell_groups))
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -157,6 +162,27 @@ def write_atomic(path, own, opponent, body, saved):
                                     ensure_ascii=False), encoding='utf-8')
     os.chmod(temporary, 0o600)
     os.replace(temporary, path)
+
+
+def warm_matrix_cells(db_path, replay_root, groups):
+    """Warm only three large default matchups, while the normal background guard permits."""
+    if guard() or pause_reason():
+        return 0
+    warmed = 0
+    with closing(sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=3)) as db:
+        db.row_factory = sqlite3.Row
+        for row, column in nlargest(3, groups, key=lambda key: len(groups[key])):
+            if guard() or pause_reason():
+                break
+            try:
+                db.execute('BEGIN')
+                result = query_cell(db, replay_root, time.time(), row, column,
+                                    data_dir=db_path.parent, ranges=('200', '200'),
+                                    require_basis=True)
+                warmed += result is not None
+            finally:
+                db.rollback()
+    return warmed
 
 
 def main():
@@ -172,13 +198,21 @@ def main():
     parser.add_argument('--only', default='',
                         help='只刷新一个成品（100:all / 100:100 / 200:200 / matrix:200:200）；'
                              '由 unit 串行多次调用，让每个 scope 用独立进程、内存彻底归还')
+    parser.add_argument('--min-games', type=int, choices=(0, 10), default=0,
+                        help='--only 200:200 时可生成最少 10 小局的网页默认成品')
     args = parser.parse_args()
+    if args.min_games and args.only != '200:200':
+        parser.error('--min-games 10 requires --only 200:200')
+    card_suffix = '-min10' if args.min_games else ''
 
     config = {}
     try:
         config = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         config = {}
+    from bot.statistics_quality import enable as enable_quality_filter
+    quality = (config.get('statistics') or {}).get('quality_filter') or {}
+    enable_quality_filter(bool(quality.get('enabled')))
     data_dir = Path(args.data_dir or config.get('data_dir') or '/opt/ygobot/data')
     replay_root = Path(config.get('replay_dir') or data_dir / 'replays')
     log_path = data_dir / 'logs' / 'card-report-precompute.log'
@@ -207,14 +241,15 @@ def main():
     if pause:
         log(log_path, 'skip_pause %s' % pause)
         print('skip_pause')
-        return 0
+        return EX_TEMPFAIL
     reason = guard()
     if reason:
         # 任一成品已过刷新目标时，按请求端同一档阈值放行（各 scope 后面仍逐个再判）。
+        # min10 与普通 200:200 同等待遇：过期就允许在请求端阈值内重建，而不是无条件放弃这一轮。
         overdue = False
         for own, opponent in scopes:
             limit = args.heavy_interval if (own, opponent) in HEAVY_SCOPES else NORMAL_INTERVAL
-            age = artifact_age(cache_dir / ('card-report-%s-%s.json' % (own, opponent)))
+            age = artifact_age(cache_dir / ('card-report-%s-%s%s.json' % (own, opponent, card_suffix)))
             if age is None or age > limit:
                 overdue = True
                 break
@@ -227,7 +262,7 @@ def main():
         if blocked:
             log(log_path, 'skip_guard %s override=%s' % (reason, blocked))
             print('skip_guard', reason)
-            return 0
+            return EX_TEMPFAIL
         log(log_path, 'guard_override %s' % reason)
     if args.dry_run:
         print('dry_run scopes', scopes, 'matrix', matrices, 'data', data_dir, 'replays', replay_root)
@@ -237,19 +272,20 @@ def main():
         lock = open(cache_dir / 'card-report-precompute.lock', 'w', encoding='utf-8')
     except OSError:
         log(log_path, 'lock_open_failed')
-        return 0
+        return EX_TEMPFAIL
     try:
         try:
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (ImportError, OSError):
             log(log_path, 'already_running')
-            return 0
+            return EX_TEMPFAIL
 
         db_path = data_dir / 'bot.sqlite3'
         for own, opponent in scopes:
             scope = (own, opponent)
-            path = cache_dir / ('card-report-%s-%s.json' % scope)
+            scope_name = '%s-%s' % scope + card_suffix
+            path = cache_dir / ('card-report-%s.json' % scope_name)
             if scope in HEAVY_SCOPES and not args.force:
                 try:
                     age = time.time() - path.stat().st_mtime
@@ -266,30 +302,30 @@ def main():
                     log(log_path, 'guard_override %s scope=%s-%s' % (reason, own, opponent))
                     reason = None
             if reason:
-                log(log_path, 'skip_guard %s scope=%s-%s' % (reason, own, opponent))
-                continue
+                log(log_path, 'skip_guard %s scope=%s' % (reason, scope_name))
+                return EX_TEMPFAIL
             started = time.monotonic()
             try:
                 db = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True, timeout=20)
                 db.row_factory = sqlite3.Row
                 db.execute('BEGIN')
                 try:
-                    body = compute(db, replay_root, own, opponent)
+                    body = compute(db, replay_root, own, opponent, args.min_games)
                 finally:
                     db.rollback()
                     db.close()
             except Exception as exc:  # noqa
-                log(log_path, 'error scope=%s-%s %s: %s' % (own, opponent,
+                log(log_path, 'error scope=%s %s: %s' % (scope_name,
                                                              type(exc).__name__, str(exc)[:120]))
-                continue
+                return EX_TEMPFAIL
             saved = time.time()
             try:
                 write_atomic(path, own, opponent, body, saved)
             except OSError as exc:
-                log(log_path, 'write_failed scope=%s-%s %s' % (own, opponent, type(exc).__name__))
-                continue
-            log(log_path, 'ok scope=%s-%s bytes=%d seconds=%.1f' % (
-                own, opponent, len(body.encode('utf8')), time.monotonic() - started))
+                log(log_path, 'write_failed scope=%s %s' % (scope_name, type(exc).__name__))
+                return EX_TEMPFAIL
+            log(log_path, 'ok scope=%s bytes=%d seconds=%.1f' % (
+                scope_name, len(body.encode('utf8')), time.monotonic() - started))
             del body
             release_memory()
         for own, opponent in matrices:
@@ -311,28 +347,43 @@ def main():
                     reason = None
             if reason:
                 log(log_path, 'skip_guard %s scope=matrix-%s-%s' % (reason, own, opponent))
-                continue
+                return EX_TEMPFAIL
             started = time.monotonic()
             try:
                 db = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True, timeout=20)
                 db.row_factory = sqlite3.Row
                 db.execute('BEGIN')
                 try:
-                    body = compute_matrix(db, replay_root, own, opponent)
+                    cell_groups = {} if scope == ('200', '200') else None
+                    body = compute_matrix(db, replay_root, own, opponent, cell_groups)
+                    if cell_groups is not None:
+                        builds_rowid = db.execute('SELECT COALESCE(MAX(rowid),0) FROM stat_builds').fetchone()[0]
                 finally:
                     db.rollback()
                     db.close()
             except Exception as exc:  # noqa
                 log(log_path, 'error scope=matrix-%s-%s %s: %s' % (
                     own, opponent, type(exc).__name__, str(exc)[:120]))
-                continue
+                return EX_TEMPFAIL
             saved = time.time()
             try:
                 write_atomic(path, own, opponent, body, saved)
             except OSError as exc:
                 log(log_path, 'write_failed scope=matrix-%s-%s %s' % (
                     own, opponent, type(exc).__name__))
-                continue
+                return EX_TEMPFAIL
+            if cell_groups is not None:
+                try:
+                    publish_cell_basis(path, json.loads(body), cell_groups, builds_rowid)
+                except OSError as exc:
+                    log(log_path, 'write_failed scope=matrix-cell-basis %s' % type(exc).__name__)
+                else:
+                    try:
+                        warmed = warm_matrix_cells(db_path.resolve(), replay_root, cell_groups)
+                        log(log_path, 'ok_matrix_cells_precompute count=%d' % warmed)
+                    except (OSError, sqlite3.Error) as exc:
+                        log(log_path, 'error scope=matrix-cell-warm %s' % type(exc).__name__)
+            del cell_groups
             log(log_path, 'ok_matrix scope=%s-%s bytes=%d seconds=%.1f' % (
                 own, opponent, len(body.encode('utf8')), time.monotonic() - started))
             del body

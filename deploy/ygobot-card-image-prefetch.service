@@ -1,0 +1,18 @@
+[Unit]
+Description=YGO card image prefetch (local data/card-images, bounded)
+After=network.target
+
+[Service]
+Type=oneshot
+User=ygo
+Group=ygo
+WorkingDirectory=/opt/ygobot
+Environment=TZ=Asia/Shanghai
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/flock -w 60 -E 0 /opt/ygobot/data/cache/card-image-prefetch.lock /usr/bin/python3 /opt/ygobot/tools/prefetch_card_images.py --max-seconds 900 --rate 4
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryHigh=250M
+MemoryMax=350M
+TimeoutStartSec=1200

@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily card image prefetch (new/missing only, 15 min)
+
+[Timer]
+OnCalendar=*-*-* 05:40:00
+AccuracySec=1min
+Persistent=false
+Unit=ygobot-card-image-prefetch.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=YGO memory relief (restart ygo-web on sustained low MemAvailable)
+After=ygo-web.service
+ConditionPathExists=/opt/ygobot/tools/memory_relief.py
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/ygobot/tools/memory_relief.py
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

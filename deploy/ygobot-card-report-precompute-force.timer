@@ -1,0 +1,13 @@
+[Unit]
+Description=Forced card report precompute three times a day
+
+[Timer]
+OnCalendar=*-*-* 04:10:00
+OnCalendar=*-*-* 12:10:00
+OnCalendar=*-*-* 20:10:00
+AccuracySec=1min
+Persistent=true
+Unit=ygobot-card-report-precompute-force.service
+
+[Install]
+WantedBy=timers.target

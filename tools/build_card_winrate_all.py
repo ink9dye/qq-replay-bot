@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import os
 import sqlite3
@@ -77,10 +76,14 @@ def _fresh(database, code, now):
         return False
     built = item.get('built_at')
     payload = item.get('payload')
+    payload20 = item.get('payload20')
     return (item.get('version') == qq_card_cache.VERSION
-            and isinstance(item.get('payload20'), dict)
             and isinstance(payload, dict)
-            and payload.get('schema') == 2
+            and isinstance(payload20, dict)
+            and payload.get('schema') == 3
+            and payload20.get('schema') == 3
+            and isinstance(payload.get('sections'), dict)
+            and isinstance(payload20.get('sections'), dict)
             and isinstance(built, (int, float))
             and 0 <= now - float(built) <= qq_card_cache.WINRATE_MAX_AGE)
 
@@ -128,40 +131,11 @@ def rank_rest(build_map, index, seen):
     return [code for code, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
 
 
-def build_payload(db, replay_root, now, code, info, selected, facts, opponents, decks, baseline, name):
-    used = cw._summarize(db, replay_root, now, selected, facts, opponents, decks, 20)
-    opening_facts = {key: dict(fact, used=(int(fact['initial_count'] > 0)
-                     if fact.get('initial_count') is not None else None))
-                     for key, fact in facts.items()}
-    opening = cw._summarize(db, replay_root, now, selected, opening_facts, opponents, decks, 20)
-    opening['matchups']['unit'] = 'initial_hand_small_game_perspective'
-    not_used_facts = cw._arm_facts(facts, selected, lambda r, f: (
-        f['used'] == 0 and r.get('usage_complete') == 1)
-        if f.get('used') is not None else None)
-    opening_not_facts = cw._arm_facts(facts, selected, lambda r, f: (
-        int(f['initial_count']) == 0)
-        if f.get('initial_count') is not None else None)
-    not_used = cw._summarize(db, replay_root, now, selected, not_used_facts, opponents, [], 20)
-    opening_not = cw._summarize(db, replay_root, now, selected, opening_not_facts, opponents, [], 20)
-    for row in (used['matchups']['rows'] + used['popular_matchups']['rows']):
-        row['other'] = cw._deck_bucket(db, selected, not_used_facts, opponents, row['deck_type'])
-    for row in (opening['matchups']['rows'] + opening['popular_matchups']['rows']):
-        row['other'] = cw._deck_bucket(db, selected, opening_not_facts, opponents, row['deck_type'])
-    payload = dict(card=info['canonical_card'], code=code, name=name, generated_at=float(now),
-                   schema=2, **used, opening=opening,
-                   not_used=dict(base=not_used['matchups']['base'], order=not_used['order']),
-                   opening_not=dict(base=opening_not['matchups']['base'], order=opening_not['order']),
-                   baseline=baseline,
-                   sample=dict(used=cw._known_games(used['matchups']['base']) + cw._known_games(not_used['matchups']['base']),
-                               opening=cw._known_games(opening['matchups']['base']) + cw._known_games(opening_not['matchups']['base'])))
-    payload5 = copy.deepcopy(payload)
-    for section in (payload5, payload5.get('opening') or {}):
-        matchups = section.get('matchups')
-        if isinstance(matchups, dict):
-            rows = matchups.get('rows') or []
-            matchups['rows'] = rows[:5]
-            matchups['limit'] = 5
-    return payload5, payload
+def build_payload(db, replay_root, now, code, info, selected, facts, opponents, decks, baselines, name):
+    """复用 card_winrate 的同一份汇总：综合 / 主卡局 / Side局 三段一次算完。"""
+    payload = cw.build_payload(db, replay_root, now, code, info, selected, facts,
+                               opponents, decks, baselines, name, 20)
+    return cw.shrink(payload, 5), payload
 
 
 def main():
@@ -215,7 +189,7 @@ def main():
         db.executemany('INSERT OR IGNORE INTO sel VALUES(?,?)',
                        [(row['digest'], row['player']) for row in basis])
         opponents = _opponent_rows(db, {row['digest'] for row in basis})
-        baseline = cw._baseline(basis)
+        baselines = cw._baselines(basis)
         done = skipped = failed = 0
         for start in range(0, len(cards), max(1, args.chunk)):
             chunk = cards[start:start + max(1, args.chunk)]
@@ -281,7 +255,7 @@ def main():
                 facts = merged.get(info['canonical_card'], {})
                 name = resolve_code(Path(args.database).resolve().parent, code, db)[1]
                 payload5, payload20 = build_payload(db, replay_root, now, code, info, selected,
-                                                    facts, opponents, decks, baseline, name)
+                                                    facts, opponents, decks, baselines, name)
                 if not args.dry_run:
                     item = dict(version=qq_card_cache.VERSION, built_at=float(now),
                                 code=int(code), payload=payload5, payload20=payload20)

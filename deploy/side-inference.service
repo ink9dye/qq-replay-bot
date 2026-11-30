@@ -1,0 +1,30 @@
+[Unit]
+Description=YGO Side inference batch (bounded, out-of-process)
+After=network-online.target ygo-collector.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ygo
+Group=ygo
+WorkingDirectory=/opt/ygobot
+Environment=PYTHONPATH=/opt/ygobot
+Environment=PYTHONIOENCODING=utf-8
+# --max-seconds 是软上限（循环内检查，到点合并已完成的条目并标 partial）；
+# TimeoutStartSec 是硬兜底（SIGTERM 后未写回的批次丢弃，旧缓存保持完整）。
+# --min-available-mb：启动前门槛，低于此值直接跳过并记录缺口，不先启动再等内存下降。
+ExecStart=/usr/bin/python3 -m bot.side_runner --root /opt/ygobot --limit 20 --max-seconds 180 --min-available-mb 350 --state /opt/ygobot/data/side-inference-state.json --idle-require
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryHigh=550M
+MemoryMax=600M
+TimeoutStartSec=900
+TimeoutStopSec=30
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/opt/ygobot/data
+
+[Install]
+WantedBy=multi-user.target

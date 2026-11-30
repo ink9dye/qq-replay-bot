@@ -1,0 +1,11 @@
+[Unit]
+Description=Run YGO memory/PSI sampler every minute
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=ygo-memory-sample.service
+
+[Install]
+WantedBy=timers.target

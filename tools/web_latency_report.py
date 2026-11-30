@@ -23,6 +23,94 @@ PHASES = ('recordings_total_ms','recordings_eligible_ms','identity_read_ms',
           'recordings_opening_ms','recordings_filter_ms','recordings_sort_ms',
           'eligible_sql_ms','eligible_source_ms','eligible_source_index_ms')
 COUNTS=('source_cache_hits','source_cache_misses','source_index_cache_hits','source_index_cache_misses')
+TOP_PHASES = ('recordings_eligible_ms', 'recordings_opponent_ms', 'recordings_naming_ms',
+              'recordings_facts_ms', 'recordings_opening_ms', 'recordings_filter_ms', 'recordings_sort_ms')
+
+
+def execution_breakdown(total, metrics, capture_calls=()):
+    """Only subtract disjoint top-level spans. Nested counters remain descriptive."""
+    if not finite(total) or total <= 0 or not isinstance(metrics, dict):
+        return ['执行总时长缺失或无效，不能计算构成。']
+    parts = [(key, metrics[key]) for key in TOP_PHASES if finite(metrics.get(key))]
+    lines = []
+    for key, value in parts:
+        lines.append(f'- {key}: {value/1000:.3f}秒（执行的{value/total:.1%}）')
+    measured = sum(value for _, value in parts)
+    if measured > total + 1:
+        lines.append('顶层计时超过总时长：可能重叠/累计/口径不一致，停止计算未解释余额。')
+    else:
+        lines.append(f'- 未被已知顶层阶段解释：{max(0,total-measured)/1000:.3f}秒；不是纯CPU或纯IO，也不能直接称为命名耗时。')
+    missing = [key for key in TOP_PHASES if not finite(metrics.get(key))]
+    if missing:
+        lines.append('未观测顶层字段：' + '、'.join(missing) + '（缺失不作0）。')
+    lines.append('嵌套指标（下列均不与顶层相加）：')
+    for key in ('eligible_sql_ms', 'eligible_source_ms', 'eligible_source_index_ms', 'identity_read_ms'):
+        value = metrics.get(key)
+        if finite(value):
+            lines.append(f'- {key}: {value/1000:.3f}秒')
+    calls = list(capture_calls)[:20] if isinstance(capture_calls, list) else []
+    for index, call in enumerate(calls, 1):
+        if not isinstance(call, dict):
+            continue
+        value, count = call.get('elapsed_s'), call.get('digests')
+        if finite(value):
+            number = str(count) if type(count) is int and count >= 0 else '未知'
+            lines.append(f'- 身份读取第{index}轮：{value:.3f}秒，digest数{number}（嵌套，不另计入余额）。')
+    lines.append('identity_read跨资格/命名累计，不能整体从资格耗时扣除；排队独立于执行。')
+    return lines
+
+
+def comparison_report(paths):
+    """Offline probe format only; no requests or assumptions about cache/snapshot."""
+    lines = ['# 单次计算对照分析', '',
+             '仅分析探针完整计算；不含HTTP鉴权、网络、排队、浏览器或HTTP缓存命中。',
+             '首屏是否被阻塞：未知。后台计时不能证明浏览器依赖关系，须结合页面调用链与实际加载证据。']
+    samples = []
+    coverage = {}
+    for path in paths:
+        for row in rows(path, coverage):
+            if row.get('label') not in ('baseline_first', 'candidate_first', 'candidate_repeat'):
+                continue
+            if len(samples) < 20:
+                samples.append(row)
+            else:
+                lines.append('对照样本超过20条，停止保留后续样本。')
+                break
+    for index, row in enumerate(samples, 1):
+        lines += ['', f'## 样本{index}：{row["label"]}']
+        wall, cpu = row.get('wall_s'), row.get('cpu_s')
+        if finite(wall):
+            lines.append(f'完整计算墙钟：{wall:.3f}秒。')
+        if finite(cpu):
+            lines.append(f'进程CPU：{cpu:.3f}秒；墙钟与CPU差额不能直接归因为IO。')
+        for key in ('repeated_digests', 'maxrss_kib', 'current_rss_kib'):
+            value = row.get(key)
+            if finite(value):
+                lines.append(f'{key}={value:g}')
+        lines += execution_breakdown(wall*1000 if finite(wall) else None,
+                                     row.get('metrics'), row.get('capture_calls', []))
+    lines += ['', '## 对照结论与证据边界']
+    baseline = next((r for r in samples if r['label'] == 'baseline_first'), None)
+    candidates = [r for r in samples if r['label'].startswith('candidate_')]
+    hashes = [r.get('result_sha256') for r in samples]
+    equal = (len(samples) > 1 and all(isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h) for h in hashes)
+             and len(set(hashes)) == 1 and all(r.get('equal') is True for r in samples))
+    lines.append('完整输出摘要一致且探针equal均为true。' if equal else '输出等价证据不足或不一致，不得作等价提速结论。')
+    if baseline:
+        for row in candidates:
+            if finite(baseline.get('wall_s')) and finite(row.get('wall_s')):
+                lines.append(f'{row["label"]}相对首个基线墙钟差：{row["wall_s"]-baseline["wall_s"]:+.3f}秒（单次差值，不是稳定收益）。')
+            if finite(baseline.get('cpu_s')) and finite(row.get('cpu_s')):
+                lines.append(f'{row["label"]}相对首个基线CPU差：{row["cpu_s"]-baseline["cpu_s"]:+.3f}秒。')
+    lines += ['稳定网页提速未证实；候选再次完整计算不是跨请求缓存命中。',
+              '同now/摘要不能独立证明同参数、同事务、同版本和同资源条件；需核对探针及manifest。',
+              '固定先后顺序、OS页缓存、分配器及换页会影响对照；RSS高水位差不是服务稳态增量。',
+              '下一步先解释未覆盖余额并核实用户实际等待链路；不要直接增加线程、缓存或采样频率。']
+    if not samples:
+        lines.append('没有有效对照样本，不能估算改善。')
+    if any(v['truncated'] or v['status'] != 'ok' for v in coverage.values()):
+        lines.append('输入存在截断或读取错误，当前报告只代表实际读取范围。')
+    return '\n'.join(lines) + '\n'
 
 
 def log_family(paths):
@@ -303,6 +391,7 @@ def build_report(logs, observations=(), since=0, until=None):
         lines.append(f'| {path} | {task}/{origin} | {count} | {age:.1f} |')
     if not owners:lines.append('没有带持锁者字段的超时样本；旧日志未知，不表示没有阻塞。')
     workers={}
+    slow_executions=[]
     diagnosis={}
     worker_files=log_family({Path(p).parent/'statistics-query-timings.jsonl' for p in logs})
     phases={name:[] for name in (*PHASES,*COUNTS)}
@@ -314,7 +403,13 @@ def build_report(logs, observations=(), since=0, until=None):
             if stamp is None or not since<=stamp<=until:continue
             kind=row.get('kind')
             if kind not in {'roster','recordings','matrix','card-report','cards-extra','deck-detail','deck-candidates','card-table','group-list','deck-options','card-options'}:continue
-            if row.get('status')==200:diagnosis_add(diagnosis,row,stamp)
+            if row.get('status')==200:
+                diagnosis_add(diagnosis,row,stamp)
+                total=row.get('recordings_total_ms') if kind=='recordings' else row.get('elapsed_ms')
+                if finite(total) and any(finite(row.get(key)) for key in TOP_PHASES):
+                    slow_executions.append((total,stamp,kind,{key:row[key] for key in (*TOP_PHASES,'eligible_sql_ms','eligible_source_ms','eligible_source_index_ms','identity_read_ms') if key in row}))
+                    slow_executions.sort(key=lambda item:-item[0])
+                    del slow_executions[5:]
             if kind=='recordings':
                 recording_rounds+=1
                 for name,summary in phases.items():
@@ -349,6 +444,17 @@ def build_report(logs, observations=(), since=0, until=None):
         lines.append(f'| {name} | {summary[0]} | {summary[1]:.0f} | {summary[2]:.0f} |' if summary else f'| {name} | 0 | 未知 | 未知 |')
     lines.append('eligible_sql含资格SQL获取及行物化；eligible_source含路径索引与存活判断，source_index为其嵌套子项。source_cache按唯一digest判断计数，不是stat系统调用次数；源文件检查未执行时字段缺失。以上均属eligible内部，不能与eligible重复相加。')
     lines.append('total为整体；eligible含资格SQL、源文件检查与身份处理；identity_read是eligible/命名内部的身份读取与解析，属于嵌套子项，不能重复相加。facts/opening含SQL获取、遍历和证据合并，不能解释为纯SQL或纯CPU时间。请求缓存复用不会重新产生计算阶段。')
+    lines += ['', '### 最慢单次计算构成（最多5条，不混合累计阶段）']
+    for total,stamp,kind,metrics in slow_executions:
+        lines += ['', f'任务{kind}，{fmt(stamp)}，执行{total/1000:.3f}秒：']
+        lines += execution_breakdown(total,metrics)
+    if not slow_executions:
+        lines.append('没有包含顶层阶段的成功计算样本；无法解释单次慢查询。')
+    lines += ['', '### 诊断验收状态',
+              '- 当前仅提供已测构成和未解释余额，不是继续修改性能代码的批准或根因结论。',
+              '- 首屏依赖/浏览器实际等待未由后台日志证明，状态未知；不能认定慢候选接口阻塞首屏。',
+              '- 仍有重要未解释时间时，先核对调用链和现有证据，不自动建议追加缓存/线程/埋点。',
+              '- 观察2–3天只有在产生相关查询样本时才有意义；任务、阶段与版本覆盖比天数重要。']
     lines += automatic_diagnosis(diagnosis,buckets,resources,coverage,until,fmt)
     lines += ['', '### 输入覆盖与截断', '',
         '每族最多8份编号轮转，.1与.1.gz同槽优先未压缩；物理文件别名去重，不按相同日志内容去重（避免删掉合法重复请求）。',
@@ -367,10 +473,16 @@ def build_report(logs, observations=(), since=0, until=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--access', type=Path, nargs='+', required=True)
+    parser.add_argument('--access', type=Path, nargs='+', default=[])
+    parser.add_argument('--compare-probe', type=Path, nargs='+', default=[])
     parser.add_argument('--observations', type=Path, nargs='*', default=[])
     parser.add_argument('--hours', type=float, default=24)
     args = parser.parse_args()
     if not math.isfinite(args.hours) or args.hours <= 0:
         parser.error('--hours must be positive and finite')
-    print(build_report(args.access, args.observations, since=time.time()-args.hours*3600))
+    if not args.access and not args.compare_probe:
+        parser.error('provide --access or --compare-probe')
+    if args.access:
+        print(build_report(args.access, args.observations, since=time.time()-args.hours*3600))
+    if args.compare_probe:
+        print(comparison_report(args.compare_probe))

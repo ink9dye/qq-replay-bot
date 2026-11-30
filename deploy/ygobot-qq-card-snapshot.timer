@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh QQ card usage snapshot every 2 minutes (skip when fresh and roster unchanged)
+
+[Timer]
+OnBootSec=3min
+OnCalendar=*-*-* *:0/2:00
+AccuracySec=30s
+Persistent=false
+Unit=ygobot-qq-card-snapshot.service
+
+[Install]
+WantedBy=timers.target

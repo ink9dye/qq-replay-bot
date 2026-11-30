@@ -7,19 +7,25 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
+import signal
 import sqlite3
 import sys
 import time
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bot.query_core import PortalBusy, PortalClient, PortalUnavailable  # noqa: E402
-from bot.query_precompute import cache_path, cleanup, read_precomputed, write_precomputed, MISS  # noqa: E402
+from bot.query_precompute import (MISS, cache_path, cleanup, collect_build, latest_replay_at,
+                                  read_build, write_precomputed)  # noqa: E402
+from bot.statistics_portal import open_readonly  # noqa: E402
+from bot.statistics_quality import enable as enable_quality_filter  # noqa: E402
+from bot.web_perf_metrics import measure, request_metrics  # noqa: E402
 
 PSI_MAX = 80.0
 AVAILABLE_MIN_MB = 250
@@ -27,9 +33,17 @@ LOAD_MAX = 4.0
 MAX_RUNTIME_SECONDS = 5400
 
 
-def _psi_some_avg10() -> float:
+class BuildTimeout(RuntimeError):
+    pass
+
+
+def _timeout_handler(signum, frame):
+    raise BuildTimeout()
+
+
+def _psi_some_avg10(resource="memory") -> float:
     try:
-        with open("/proc/pressure/memory", encoding="ascii") as stream:
+        with open(f"/proc/pressure/{resource}", encoding="ascii") as stream:
             for line in stream:
                 if line.startswith("some "):
                     return float(line.split("avg10=", 1)[1].split()[0])
@@ -68,6 +82,9 @@ def _guards_tripped() -> str:
     psi = _psi_some_avg10()
     if psi > PSI_MAX:
         return f"psi={psi:.1f}>%d" % PSI_MAX
+    io = _psi_some_avg10("io")
+    if io > PSI_MAX:
+        return f"io_psi={io:.1f}>%d" % PSI_MAX
     available = _available_mb()
     if available < AVAILABLE_MIN_MB:
         return f"available={available:.0f}MB<%dMB" % AVAILABLE_MIN_MB
@@ -105,14 +122,6 @@ def _targets(db: sqlite3.Connection) -> list[str]:
     return result
 
 
-def _latest_replay(db: sqlite3.Connection, player: str) -> float:
-    try:
-        row = db.execute("SELECT MAX(recorded_at) FROM replays WHERE focus_player=?", (player,)).fetchone()
-        return float(row[0] or 0) if row else 0.0
-    except sqlite3.Error:
-        return 0.0
-
-
 def _stamp(data_dir: Path, player: str) -> float:
     try:
         return cache_path(data_dir, player).stat().st_mtime
@@ -136,9 +145,11 @@ def main() -> int:
     except (OSError, ValueError):
         config = {}
     data_dir = Path(args.data_dir or config.get("data_dir") or "/opt/ygobot/data")
-    query_cfg = config.get("query") or {}
-    portal_port = int(query_cfg.get("portal_port", 8788))
+    replay_root = Path(config.get("replay_dir") or data_dir / "replays")
+    quality = (config.get("statistics") or {}).get("quality_filter") or {}
+    enable_quality_filter(bool(quality.get("enabled")))
     log_path = data_dir / "logs" / "query-precompute.log"
+    signal.signal(signal.SIGALRM, _timeout_handler)
 
     try:
         os.nice(10)
@@ -147,11 +158,11 @@ def main() -> int:
 
     db_path = data_dir / "bot.sqlite3"
     try:
-        db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+        db = open_readonly(db_path, timeout=3)
     except sqlite3.Error as exc:
         _log(log_path, f"db_open_failed {type(exc).__name__}")
         return 1
-    try:
+    with closing(db), ExitStack() as locks:
         targets = _targets(db)
         if not targets:
             _log(log_path, "no_targets")
@@ -170,70 +181,65 @@ def main() -> int:
 
         if args.dry_run:
             for player in ordered[: args.limit]:
-                latest = _latest_replay(db, player)
-                fresh = read_precomputed(data_dir, player, latest) is not MISS
+                latest = latest_replay_at(db, player)
+                fresh = read_build(db, data_dir, player, latest, time.time(), allow_negative=True) is not MISS
                 _log(log_path, f"dry_run player={player!r} latest={latest:.0f} fresh={fresh}")
             _log(log_path, f"dry_run_done targets={len(ordered)}")
             return 0
 
-        cache_dir = data_dir / "query-cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        lock = open(cache_dir / "precompute.lock", "w", encoding="utf-8")
-        try:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (ImportError, OSError):
-            _log(log_path, "already_running_or_no_lock")
-            return 0
+        for path in (data_dir / "cache" / "batch.lock", data_dir / "query-cache" / "precompute.lock"):
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                lock = locks.enter_context(path.open("a"))
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                _log(log_path, f"skip_lock {path.name}")
+                return 75
 
-        portal = PortalClient(f"http://127.0.0.1:{portal_port}",
-                              secret_path=data_dir / "statistics-owner.key",
-                              timeout=args.timeout)
-        started = time.time()
+        started = time.monotonic()
         processed = 0
-        ok = skipped = busy = failed = 0
+        ok = skipped = failed = 0
         for player in ordered:
-            if processed >= max(1, args.limit) or time.time() - started > MAX_RUNTIME_SECONDS:
+            remaining = MAX_RUNTIME_SECONDS - (time.monotonic() - started)
+            if processed >= max(1, args.limit) or remaining <= 0:
                 break
             reason = _guards_tripped()
             if reason:
                 _log(log_path, f"stop_guard {reason}")
                 break
-            latest = _latest_replay(db, player)
-            if read_precomputed(data_dir, player, latest) is not MISS:
-                skipped += 1
-                continue
-            processed += 1
-            ttl = int(args.ttl_hours * 3600)
+            now = time.time()
             try:
-                payload = portal.get_json("/statistics/api/build", {"player": player})
-            except PortalBusy:
-                busy += 1
-                time.sleep(10)
+                signal.setitimer(signal.ITIMER_REAL, min(max(0.1, args.timeout), remaining))
                 try:
-                    payload = portal.get_json("/statistics/api/build", {"player": player})
-                except (PortalBusy, PortalUnavailable) as exc:
-                    failed += 1
-                    _log(log_path, f"busy player={player!r} {type(exc).__name__}")
-                    continue
-            except PortalUnavailable as exc:
+                    db.execute("BEGIN")
+                    with request_metrics("build-precompute") as metrics:
+                        with measure("build_cache_version_ms"):
+                            latest = latest_replay_at(db, player)
+                            cached = read_build(db, data_dir, player, latest, now, allow_negative=True)
+                        if cached is not MISS:
+                            skipped += 1
+                            continue
+                        processed += 1
+                        payload = collect_build(db, data_dir, replay_root, now, player)
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                    db.rollback()
+            except (BuildTimeout, sqlite3.Error, OSError) as exc:
                 failed += 1
-                _log(log_path, f"error player={player!r} {type(exc).__name__}")
-                continue
-            if payload is None:
-                ttl = 600
+                _log(log_path, f"stop_compute {type(exc).__name__}")
+                break
+            ttl = 600 if payload is None else int(args.ttl_hours * 3600)
             try:
-                path = write_precomputed(data_dir, player, payload, latest, ttl)
+                path = write_precomputed(data_dir, player, payload, latest, ttl,
+                                         snapshot_started_at=now)
                 ok += 1
-                _log(log_path, f"ok player={player!r} size={path.stat().st_size}")
+                _log(log_path, f"ok player={player!r} size={path.stat().st_size} metrics={json.dumps(metrics)}")
             except OSError as exc:
                 failed += 1
                 _log(log_path, f"write_failed player={player!r} {type(exc).__name__}")
         removed = cleanup(data_dir, 7)
-        _log(log_path, f"done ok={ok} skipped={skipped} busy={busy} failed={failed} removed={removed} processed={processed}")
+        _log(log_path, f"done ok={ok} skipped={skipped} failed={failed} removed={removed} processed={processed}")
         return 0
-    finally:
-        db.close()
 
 
 if __name__ == "__main__":

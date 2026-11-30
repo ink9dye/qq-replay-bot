@@ -1,0 +1,10 @@
+[Unit]
+Description=Renew the YGO statistics HTTPS certificate
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=12min
+ExecStart=/opt/ygobot-acme/acme.sh --home /var/lib/ygobot-acme --renew -d 101.201.108.188 --ecc
+SuccessExitStatus=2

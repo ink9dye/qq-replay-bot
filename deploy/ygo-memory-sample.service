@@ -1,0 +1,10 @@
+[Unit]
+Description=YGO memory/PSI sampler (one JSONL line per minute)
+ConditionPathExists=/opt/ygobot/tools/memory_sample.py
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/ygobot/tools/memory_sample.py
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

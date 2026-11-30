@@ -1,0 +1,19 @@
+﻿[Unit]
+Description=Watch card-report precompute for 24h (skip_guard / memory.events / 503 rate)
+After=network.target ygo-web.service
+Wants=ygo-web.service
+
+[Service]
+Type=simple
+User=ygo
+Group=ygo
+WorkingDirectory=/opt/ygobot
+Environment=TZ=Asia/Shanghai
+ExecStart=/usr/bin/python3 /opt/ygobot/tools/watch_card_precompute.py --hours 24 --interval 300 --windows 0
+Restart=on-failure
+RestartSec=60
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+

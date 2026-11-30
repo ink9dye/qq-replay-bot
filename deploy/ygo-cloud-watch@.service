@@ -1,0 +1,19 @@
+[Unit]
+Description=YGO cloud watch client (%i, one account)
+After=network-online.target ygo-collector.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ygo
+Group=ygo
+WorkingDirectory=/opt/ygobot
+Environment=PYTHONIOENCODING=utf-8
+ExecStart=/usr/bin/python3 -u /opt/ygobot/tools/test_worker_launcher.py %i --config /opt/ygobot/tools/worker-test-%i.json
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Sync simplified Chinese card images alongside Super Pre refresh
+
+[Timer]
+OnCalendar=*-*-* *:03,18,33,48:00 Asia/Shanghai
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+

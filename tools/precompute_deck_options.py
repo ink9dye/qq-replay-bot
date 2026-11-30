@@ -124,7 +124,7 @@ def main() -> int:
     if reason:
         log(log_path, 'skip_guard %s' % reason)
         print('skip_guard', reason)
-        return 0
+        return 75
     if args.dry_run:
         print('dry_run scopes', SCOPES, 'data', data_dir)
         return 0
@@ -142,7 +142,7 @@ def main() -> int:
         reason = guard()
         if reason:
             log(log_path, 'skip_guard %s scope=%s-%s' % (reason, own, opponent))
-            continue
+            return 75
         scope_args = {'candidates': ['1'], 'page': ['cards'],
                       'self_range': [own], 'opponent_range': [opponent]}
         key = ('deck-options', urlencode(sorted(scope_args.items()), doseq=True))

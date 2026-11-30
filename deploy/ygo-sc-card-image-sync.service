@@ -1,0 +1,19 @@
+[Unit]
+Description=Incremental BaiGe simplified Chinese card image sync
+Wants=network-online.target
+After=network-online.target ygo-superpre-refresh.service
+
+[Service]
+Type=oneshot
+User=ygo
+Group=ygo
+WorkingDirectory=/opt/ygobot
+ExecStart=/usr/bin/python3 /opt/ygobot/tools/prefetch_sc_card_images.py
+TimeoutStartSec=13min
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=10
+IOWeight=10
+MemoryMax=80M
+MemorySwapMax=0
+

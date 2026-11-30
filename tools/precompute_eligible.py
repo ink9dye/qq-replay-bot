@@ -229,6 +229,9 @@ def main():
         config = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         config = {}
+    from bot.statistics_quality import enable as enable_quality_filter
+    quality = (config.get('statistics') or {}).get('quality_filter') or {}
+    enable_quality_filter(bool(quality.get('enabled')))
     data_dir = Path(args.data_dir or config.get('data_dir') or '/opt/ygobot/data')
     from bot import eligible_snapshot as _snap_name
     snapshot_name = args.target or _snap_name.FILE_NAME
@@ -248,31 +251,35 @@ def main():
     from bot import eligible_snapshot as _snap
     state = _snap.status(data_dir / 'bot.sqlite3', snapshot_name)
     age = _snap.age_seconds(data_dir / 'bot.sqlite3', args.now or time.time(), snapshot_name)
+    compatible = (state is not None
+                  and list(state.get('scope') or ()) == list(args.scope)
+                  and bool(state.get('internal_only')) == bool(args.internal)
+                  and bool(state.get('quality_enabled')) == bool(quality.get('enabled'))
+                  and (args.scope != ('200', '200') or bool(args.internal)
+                       or bool(state.get('has_card_sets'))))
 
     if not args.force:
         pause = pause_reason()
         if pause:
             log(log_path, 'skip_pause %s' % pause)
             print('skip_pause')
-            return 0
+            return 75
         reason = guard()
         if reason:
             # 快照已过期（或读不出年龄）时，按请求端同一档阈值再判一次：
             # 否则守卫永远过不去，请求只能回退全量扫库，压力反而更高。
-            stale = age is None or age > _snap.FRESH_AGE
+            stale = not compatible or age is None or age > _snap.FRESH_AGE
             blocked = override_guard() if stale else 'snapshot_fresh'
             if blocked:
                 log(log_path, 'skip_guard %s age=%s override=%s' % (
                     reason, '?' if age is None else '%.0fs' % age, blocked))
                 print('skip_guard', reason)
-                return 0
+                return 75
             _OVERRIDE['active'] = True
             log(log_path, 'guard_override %s age=%s' % (
                 reason, '?' if age is None else '%.0fs' % age))
         # 刷新目标与业务可接受年龄分开：快照还新、参数一致时连构建都不做。
-        if (state and age is not None and age <= _snap.FRESH_AGE
-                and list(state.get('scope') or ()) == list(args.scope)
-                and bool(state.get('internal_only')) == bool(args.internal)):
+        if compatible and age is not None and age <= _snap.FRESH_AGE:
             log(log_path, 'skip_fresh age=%.0fs' % age)
             print('skip_fresh')
             return 0
@@ -288,7 +295,7 @@ def main():
     except OSError:
         log(log_path, 'lock_open_failed')
         print('lock_open_failed')
-        return 0
+        return 75
     try:
         try:
             import fcntl
@@ -301,7 +308,7 @@ def main():
             except OSError:
                 log(log_path, 'already_running')
                 print('already_running')
-                return 0
+                return 75
 
         from bot import eligible_snapshot
 
@@ -329,11 +336,11 @@ def main():
                 log(log_path, 'abort_guard %s scope=%s:%s' % (
                     _WATCH['reason'] or 'signal', args.scope[0], args.scope[1]))
                 print('abort_guard')
-                return 0
+                return 75
             log(log_path, 'error scope=%s:%s %s: %s' % (args.scope[0], args.scope[1],
                                                         type(exc).__name__, str(exc)[:120]))
             print('error', type(exc).__name__)
-            return 0
+            return 75
         finally:
             _WATCH['done'] = True
 
@@ -342,11 +349,11 @@ def main():
             log(log_path, 'abort_guard %s seconds=%.1f' % (
                 _WATCH['reason'] or 'signal', elapsed))
             print('aborted')
-            return 0
+            return 75
         if elapsed > args.max_seconds:
             log(log_path, 'skip_slow seconds=%.1f views=%d' % (elapsed, payload['meta']['views']))
             print('skip_slow')
-            return 0
+            return 75
         # 构建完成后再查一次内存会误伤：这次快照自身就占着内存，读到的可用量必然偏低。
         # 峰值已由 MemoryMax 兜住，这里只记录不拦。
         log(log_path, 'built views=%d seconds=%.1f available=%sMB' % (
@@ -357,7 +364,7 @@ def main():
         except (OSError, sqlite3.Error) as exc:
             log(log_path, 'publish_failed %s: %s' % (type(exc).__name__, str(exc)[:120]))
             print('publish_failed')
-            return 0
+            return 75
         meta = payload['meta']
         log(log_path, 'ok scope=%s:%s views=%d bytes=%s seconds=%.1f' % (
             args.scope[0], args.scope[1], meta['views'],

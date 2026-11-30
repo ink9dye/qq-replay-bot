@@ -7,6 +7,7 @@
   latest-pie.jpg        机器人发送用的饼图
   latest-legend.jpg     机器人发送用的图例
   latest.json           名称/人数元数据
+  qq-parts.zip          QQ 饼图、全部明细与结论
 
 请求路径只读这些文件；本脚本由 timer 每 2 小时跑一次，单进程、限内存。
 """
@@ -15,8 +16,10 @@ from __future__ import annotations
 import json
 import os
 import signal
+import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,29 +73,53 @@ def main() -> int:
     if PAUSE_FILE.exists():
         log(log_path, 'skip_pause batch_pause')
         print('skip_pause')
-        return 0
+        return 75
     free = available_mb()
     if free is not None and free < AVAILABLE_MIN_MB:
         log(log_path, 'skip_guard memory_low %.0fMB' % free)
         print('skip_guard memory_low')
-        return 0
+        return 75
     load = load_average()
     if load is not None and load > 4.0:
         log(log_path, 'skip_guard load_high %.2f' % load)
         print('skip_guard load_high')
-        return 0
+        return 75
 
     started = time.monotonic()
     try:
-        from bot import statistics_pie_image
-        blob = statistics_pie_image.render(data_dir / 'bot.sqlite3', replay_root, time.time())
+        from bot import statistics_dashboard, statistics_pie_image
+
+        database = data_dir / 'bot.sqlite3'
+        now = time.time()
+        uri = database.resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN')
+            data = statistics_dashboard.query(db, replay_root, now)
+        blob = statistics_pie_image.render_from_roster(database, data)
     except Exception as exc:  # noqa: BLE001 - 失败保留上一版成品
         log(log_path, 'error %s: %s' % (type(exc).__name__, str(exc)[:160]))
         print('error', type(exc).__name__)
-        return 0
+        return 75
     log(log_path, 'ok bytes=%d seconds=%.1f available=%.0fMB' % (
         len(blob), time.monotonic() - started, available_mb() or 0))
     print('ok bytes=%d' % len(blob))
+    free = available_mb()
+    load = load_average()
+    if PAUSE_FILE.exists() or (free is not None and free < AVAILABLE_MIN_MB) or (load is not None and load > 4.0):
+        log(log_path, 'skip_qq_guard')
+        return 75
+    try:
+        from bot import qq_pie_reply
+
+        record = statistics_pie_image._record_from_roster(data)
+        record['generated_at'] = data['generated_at']
+        qq_pie_reply.refresh(database, record, now)
+        log(log_path, 'qq_ok')
+    except Exception as exc:  # The previous QQ archive remains available until it expires.
+        log(log_path, 'qq_error %s: %s' % (type(exc).__name__, str(exc)[:160]))
+        print('qq_error', type(exc).__name__)
+        return 75
     return 0
 
 

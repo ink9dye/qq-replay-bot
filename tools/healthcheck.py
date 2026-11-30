@@ -3,6 +3,8 @@
 import asyncio
 import datetime
 import json
+import math
+import re
 import shutil
 import smtplib
 import socket
@@ -64,6 +66,12 @@ QQ_DIAG_LOG = ROOT / 'data' / 'logs' / 'qq-diagnostics.jsonl'
 MEMORY_SAMPLE_DIR = ROOT / 'data' / 'logs' / 'memory-samples'
 QQ_SEND_WINDOW = 300       # 发送失败统计窗口（秒）
 QQ_SEND_FAIL_ALERT = 3     # 窗口内发送超时达到这次数就报（本次 2 分钟内 3 次）
+
+QQ_EVIDENCE_WINDOW = 900
+QQ_EVIDENCE_DELAY = 90    # 等后续采样和回复，留证不延迟告警
+QQ_EVIDENCE_LIMIT = 16    # 每轮最多记录的指令数
+QQ_SLOW_RESULT_MS = 15000
+QQ_EVIDENCE_ID = 'qq_reply_latency'
 
 # 网页接口级观测（2026-11-17 补）：14:10–14:49 有 47 次 503、一条 matrix-cell 请求持全局查询锁 163 秒，
 # 期间 ygo-web active、8787 端口在、/health 200、PSI 正常——旧判据因此全绿。
@@ -963,6 +971,7 @@ def web_issues(trouble):
         labels = {'pending': '后台准备中', 'queue_full': '后台队列满',
                   'lock_timeout': '等查询锁超时', 'failed': '后台返回错误',
                   'no_result': '后台未产出可复用结果', 'deferred': '后台暂未调度',
+                  'resource_busy': '资源守卫拒绝',
                   'unknown': '原因未标记'}
         if any(counts.get(key) for key in labels if key != 'unknown'):
             detail += '。按响应拆分：' + '、'.join(
@@ -1092,7 +1101,8 @@ def recent_web_trouble(window=WEB_WINDOW, tail_bytes=2 * 1024 * 1024):
             errors[path] = errors.get(path, 0) + 1
             if row.get('lock_timeout'):
                 outcome = 'lock_timeout'
-            elif outcome not in ('pending', 'queue_full', 'lock_timeout', 'failed', 'no_result', 'deferred'):
+            elif outcome not in ('pending', 'queue_full', 'lock_timeout', 'failed',
+                                 'no_result', 'deferred', 'resource_busy'):
                 outcome = 'unknown'
             refresh_errors[outcome] = refresh_errors.get(outcome, 0) + 1
             if status == 503 and outcome == 'pending' and isinstance(job_id, str) and job_id:
@@ -1149,24 +1159,16 @@ def web_worker_jobs(pending_jobs, now):
     return jobs if readable else None
 
 
-def recent_send_failures(window=QQ_SEND_WINDOW, tail_bytes=512 * 1024):
-    """汇总 QQ 发送错误、超时和未确认完整回复的指令。
-
-    只读 qq-diagnostics.jsonl 尾部，不碰数据库；文件读不到时返回 None（不误判为故障）。
-    """
+def json_tail(path, limit):
+    """只读有界日志尾部，跳过截断或损坏的行。"""
     try:
-        with QQ_DIAG_LOG.open('rb') as handle:
+        with path.open('rb') as handle:
             handle.seek(0, 2)
-            size = handle.tell()
-            handle.seek(max(0, size - tail_bytes))
-            raw = handle.read()
+            handle.seek(max(0, handle.tell() - limit))
+            raw = handle.read(limit)
     except OSError:
-        return None
-    now = time.time()
-    cutoff = now - window
-    errors = {}
-    timeout_spans = []
-    lifecycle = 0
+        return []
+    rows = []
     for line in raw.splitlines():
         if not line.startswith(b'{'):
             continue
@@ -1174,19 +1176,196 @@ def recent_send_failures(window=QQ_SEND_WINDOW, tail_bytes=512 * 1024):
             row = json.loads(line)
         except ValueError:
             continue
-        stamp = row.get('time')
-        if not isinstance(stamp, (int, float)) or not cutoff <= stamp <= now + 60:
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def qq_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def recent_qq_rows(now):
+    cutoff = now - QQ_EVIDENCE_WINDOW - 120
+    rows = [row for row in json_tail(QQ_DIAG_LOG, 512 * 1024) if qq_number(row.get('time'))]
+    if not any(row['time'] <= cutoff for row in rows):
+        # 午夜轮转后，指令的各阶段可能分属两个日志文件。
+        current_by_time = {row['time']: row for row in rows}
+        previous = json_tail(QQ_DIAG_LOG.with_suffix('.jsonl.1'), 512 * 1024)
+        rows = [row for row in previous if qq_number(row.get('time'))
+                and row != current_by_time.get(row['time'])] + rows
+    return [row for row in rows if cutoff <= row['time'] <= now + 60]
+
+
+def qq_send_error(row):
+    action = row.get('action')
+    return row.get('event') == 'api_error' and isinstance(action, str) and action.startswith('send_')
+
+
+def qq_timing_span(stamp, elapsed):
+    seconds = max(0, min(elapsed / 1000, QQ_SEND_WINDOW)) if qq_number(elapsed) else 0
+    return stamp - seconds, stamp
+
+
+def recent_send_failures(rows, now):
+    """保留既有告警窗口和计数。"""
+    errors = {}
+    timeout_spans = []
+    lifecycle = 0
+    for row in rows:
+        if row['time'] < now - QQ_SEND_WINDOW:
             continue
-        if row.get('event') == 'api_error' and str(row.get('action') or '').startswith('send_'):
-            action = row.get('action')
+        if qq_send_error(row):
+            action = row['action']
             errors[action] = errors.get(action, 0) + 1
             if row.get('error_type') == 'TimeoutError':
-                elapsed = row.get('elapsed_ms')
-                seconds = max(0, min(elapsed / 1000, window)) if isinstance(elapsed, (int, float)) else 0
-                timeout_spans.append((stamp - seconds, stamp))
+                timeout_spans.append(qq_timing_span(row['time'], row.get('elapsed_ms')))
         elif row.get('event') == 'command_lifecycle_complete' and row.get('outcome') == 'send_failure':
             lifecycle += 1
     return errors, timeout_spans, lifecycle
+
+
+def qq_observation_signal(row):
+    if qq_send_error(row):
+        return 'send_timeout' if row.get('error_type') == 'TimeoutError' else 'send_failure'
+    if row.get('event') == 'history_worker_state' and row.get('state') in ('timed_out', 'failed', 'queue_timeout'):
+        return 'history_' + row['state']
+    if row.get('event') == 'command_lifecycle_complete':
+        if row.get('outcome') == 'send_failure':
+            return 'send_failure'
+        elapsed = row.get('last_result_ms', row.get('last_reply_ms'))
+        if row.get('outcome') == 'reply_confirmed' and qq_number(elapsed) and elapsed >= QQ_SLOW_RESULT_MS:
+            return 'slow_result'
+    return None
+
+
+def qq_trace(row):
+    trace = row.get('trace')
+    return trace if isinstance(trace, str) and re.fullmatch('[0-9a-f]{12}', trace) else None
+
+
+def qq_observations_in(row):
+    evidence = row.get('evidence')
+    if row.get('id') == QQ_EVIDENCE_ID and isinstance(evidence, dict):
+        commands = evidence.get('commands')
+        if isinstance(commands, list):
+            return commands
+    return []
+
+
+def qq_seen_observations(now):
+    seen = set()
+    for path in (EVENT_LOG.with_suffix('.jsonl.1'), EVENT_LOG):
+        for row in json_tail(path, 512 * 1024):
+            if qq_number(row.get('ts')) and row['ts'] >= now - QQ_EVIDENCE_WINDOW:
+                seen.update(item['key'] for item in qq_observations_in(row)
+                            if isinstance(item, dict) and isinstance(item.get('key'), str))
+    return seen
+
+
+def qq_command_evidence(key, rows, signals):
+    lifecycle = {}
+    phases = {}
+    caches = []
+    sends = []
+    replies = []
+    history = []
+    unfinished = {}
+    observed_until = 0
+    operation = None
+    for row in rows:
+        name = row.get('operation')
+        if isinstance(name, str) and re.fullmatch('[a-z_]{1,40}', name):
+            operation = name
+        event = row.get('event')
+        actual = row.get('observed_at')
+        stamp = round(actual if qq_number(actual) else row['time'], 3)
+        observed_until = max(observed_until, stamp)
+        elapsed = row.get('elapsed_ms')
+        span = row.get('span')
+        name = row.get('phase')
+        if event == 'phase_start' and isinstance(name, str) and name.startswith('history_') and span:
+            unfinished[span] = dict(phase=name, start=stamp)
+        elif event == 'phase_complete':
+            unfinished.pop(span, None)
+        if event == 'command_lifecycle_complete':
+            fields = ('outcome', 'elapsed_ms', 'first_feedback_ms', 'last_result_ms',
+                      'last_reply_ms', 'replies_ok', 'replies_failed')
+            lifecycle = {field: row[field] for field in fields if field in row}
+        elif event == 'phase_complete':
+            phase = row.get('phase')
+            if (phase in ('dispatch_wait', 'executor_wait', 'statistics_wait', 'statistics_hold',
+                          'worker', 'handler', 'send_wait', 'onebot_api') or
+                    isinstance(phase, str) and phase.startswith('history_')) and qq_number(elapsed):
+                previous = phases.get(phase)
+                if previous is None or elapsed > previous['elapsed_ms']:
+                    phases[phase] = dict(start=round(stamp - elapsed / 1000, 3), end=stamp,
+                                         elapsed_ms=elapsed, outcome=row.get('outcome'))
+        elif event in ('history_worker_state', 'history_fetch_attempt'):
+            fields = ('state', 'phase', 'page', 'attempt', 'outcome', 'elapsed_ms', 'error_type', 'code')
+            history.append(dict(at=stamp, event=event, **{field: row[field] for field in fields if field in row}))
+        elif event == 'cache_result':
+            caches.append(dict(at=stamp, cache=row.get('cache'), outcome=row.get('outcome')))
+        elif event in ('api_error', 'api_response') and str(row.get('action') or '').startswith('send_'):
+            fields = ('action', 'elapsed_ms', 'retcode', 'error_type', 'delivery_uncertain')
+            sends.append(dict(at=stamp, event=event, **{field: row[field] for field in fields if field in row}))
+        elif event == 'reply_milestone' and row.get('actual_send') is True:
+            replies.append(dict(at=stamp, role=row.get('role'), success=row.get('success')))
+    # A killed worker cannot close its spans. Record the observation window,
+    # never invent a completed stage duration from the later timeout reply.
+    pending = [dict(item, observed_until=observed_until, incomplete=True)
+               for item in list(unfinished.values())[-16:]]
+    return dict(key=key, operation=operation, signals=sorted(signals), lifecycle=lifecycle,
+                longest_phases=phases, unfinished_phases=pending, history=history[-40:],
+                caches=caches[-8:], sends=sends[:8], replies=replies[:8])
+
+
+def record_qq_observations(rows, now):
+    """每个异常指令留一次证据，未结束的指令也可记录已观测的发送错误。"""
+    candidates = {}
+    for row in sorted(rows, key=lambda row: row['time']):
+        if not now - QQ_EVIDENCE_WINDOW <= row['time'] <= now:
+            continue
+        signal = qq_observation_signal(row)
+        if signal:
+            key = qq_trace(row) or '%s:%s' % (row['event'], row['time'])
+            candidates.setdefault(key, []).append((signal, row))
+    ready = {key: triggers for key, triggers in candidates.items()
+             if triggers[0][1]['time'] <= now - QQ_EVIDENCE_DELAY}
+    if not ready:
+        return
+    seen = qq_seen_observations(now)
+    keys = [key for key in ready if key not in seen][:QQ_EVIDENCE_LIMIT]
+    if not keys:
+        return
+    traces = {key: [] for key in keys}
+    for row in rows:
+        trace = qq_trace(row)
+        if trace in traces and row['time'] <= now:
+            traces[trace].append(row)
+    commands = []
+    spans = []
+    for key in keys:
+        triggers = ready[key]
+        signals = {signal for signal, _ in triggers}
+        errors = [row for _, row in triggers if qq_send_error(row)]
+        if errors:
+            spans.extend(qq_timing_span(row['time'], row.get('elapsed_ms')) for row in errors[:8])
+        else:
+            row = triggers[0][1]
+            elapsed = row.get('elapsed_ms')
+            end = row['time']
+            if 'slow_result' in signals:
+                elapsed = row.get('last_result_ms', row.get('last_reply_ms'))
+                if qq_number(row.get('elapsed_ms')):
+                    end -= max(0, row['elapsed_ms'] - elapsed) / 1000
+            spans.append(qq_timing_span(end, elapsed))
+        trace_rows = traces[key] or [row for _, row in triggers]
+        commands.append(qq_command_evidence(key, trace_rows, signals))
+
+    evidence = qq_latency_evidence(sorted(set(spans)))
+    evidence['commands'] = commands
+    record_event('observation', QQ_EVIDENCE_ID, 'QQ 回复异常取证', now, evidence=evidence)
 
 
 def counter_changes(before, after, keys):
@@ -1272,7 +1451,7 @@ def overlapping_refreshes(margins):
                                for end, start, kind in sorted(set(jobs), reverse=True)[:10]]}
 
 
-def qq_timeout_evidence(spans):
+def qq_latency_evidence(spans):
     # Allow for nearby PSI readings while retaining the actual counter interval.
     margins = [(start - 20, end + 20) for start, end in sorted(spans)]
     start = min(a for a, _ in margins)
@@ -1311,8 +1490,18 @@ def qq_timeout_evidence(spans):
             io_values.append(float(sample['io_psi_full_avg10']))
         except (ValueError, KeyError, TypeError):
             pass
+    first = min(a for a, _ in spans)
+    last = max(b for _, b in spans)
+    before = max((stamp for stamp in samples if first - 120 <= stamp < first), default=None)
+    after = min((stamp for stamp in samples if last < stamp <= last + 120), default=None)
+    boundary = {}
+    for direction, stamp in (('before', before), ('after', after)):
+        if stamp is not None:
+            fields = ('available_mb', 'psi_full_avg10', 'io_psi_full_avg10')
+            boundary[direction] = dict(at=round(stamp, 3), **{key: samples[stamp].get(key) for key in fields})
     memory = {'samples': len(nearby), 'peak_io_full_avg10': max(io_values, default=None),
-              'reclaim_intervals': reclaim_intervals(sorted(samples.items()), margins)}
+              'boundary_samples': boundary,
+              'reclaim_intervals': reclaim_intervals(sorted(samples.items()), spans)}
     if nearby:
         peak = max(nearby, key=lambda sample: sample[1])
         memory.update(peak_at=round(peak[0], 3), peak_full_avg10=peak[1],
@@ -1343,10 +1532,18 @@ def qq_timeout_evidence(spans):
                     'timeout' in text or 'error' in text or 'failed' in text or '超时' in text or '失败' in text):
                 send_errors += 1
         napcat = {'state': 'limited' if rows >= limit else ('available' if rows else 'empty'),
-                  'rows': rows, 'rows_in_timeout_windows': matching_rows,
+                  'rows': rows, 'rows_near_observed_spans': matching_rows,
                   'send_error_markers': send_errors}
-    return {'timeout_spans': [[round(a, 3), round(b, 3)] for a, b in spans],
-            'memory': memory, 'napcat': napcat, 'web_refresh': overlapping_refreshes(margins)}
+    return {'observed_spans': [[round(a, 3), round(b, 3)] for a, b in spans],
+            'memory': memory, 'napcat': napcat, 'web_refresh': overlapping_refreshes(spans)}
+
+
+def qq_timeout_evidence(spans):
+    evidence = qq_latency_evidence(spans)
+    evidence['timeout_spans'] = evidence.pop('observed_spans')
+    if 'rows_near_observed_spans' in evidence['napcat']:
+        evidence['napcat']['rows_in_timeout_windows'] = evidence['napcat'].pop('rows_near_observed_spans')
+    return evidence
 
 
 def load_events(since):
@@ -1420,6 +1617,9 @@ def build_digest(state, now):
         lines.append('· 已自行恢复、无需处理：0 次')
     if quiet:
         lines.append('· 夜间静默（23:00–08:00）留到日报：%d 条' % len(quiet))
+    qq_observed = sum(len(qq_observations_in(row)) for row in rows)
+    if qq_observed:
+        lines.append('· QQ 单条回复异常已留证：%d 条，可查 alert-events.jsonl' % qq_observed)
     lines += ['', '【当前状态】',
               '· 网页/接口：正常',
               '· 采集心跳：%s' % ('刚刚更新' if metrics_age < 120 else
@@ -1593,22 +1793,21 @@ def main():
 
     # 发送失败是“用户已经感觉到坏了”的直接信号：11-17 13:32 那次群回复连续 8 秒超时，
     # 但 /health、端口、登录状态全绿，只有 qq-diagnostics 里留着记录。
-    qq_timeout_spans = ()
-    failures = recent_send_failures()
-    if failures:
-        errors, qq_timeout_spans, lifecycle = failures
-        timeouts = len(qq_timeout_spans)
-        total = sum(errors.values())
-        if total >= QQ_SEND_FAIL_ALERT or lifecycle >= 2:
-            detail = 'QQ 发送失败：最近 %d 分钟 %d 次发送异常' % (QQ_SEND_WINDOW // 60, total)
-            if errors:
-                detail += '（' + '、'.join('%s %d 次' % (name, count)
-                                          for name, count in sorted(errors.items())) + '）'
-            if timeouts:
-                detail += '，其中 %d 次发送超时，送达未确认' % timeouts
-            if lifecycle:
-                detail += '，%d 条指令的完整回复未获确认' % lifecycle
-            issues.append(detail)
+    qq_now = time.time()
+    qq_rows = recent_qq_rows(qq_now)
+    errors, qq_timeout_spans, lifecycle = recent_send_failures(qq_rows, qq_now)
+    timeouts = len(qq_timeout_spans)
+    total = sum(errors.values())
+    if total >= QQ_SEND_FAIL_ALERT or lifecycle >= 2:
+        detail = 'QQ 发送失败：最近 %d 分钟 %d 次发送异常' % (QQ_SEND_WINDOW // 60, total)
+        if errors:
+            detail += '（' + '、'.join('%s %d 次' % (name, count)
+                                      for name, count in sorted(errors.items())) + '）'
+        if timeouts:
+            detail += '，其中 %d 次发送超时，送达未确认' % timeouts
+        if lifecycle:
+            detail += '，%d 条指令的发送存在异常' % lifecycle
+        issues.append(detail)
 
     # 网页接口级：进程活着、端口通、/health 200，不代表用户能用。
     # 14:10–14:49 有 47 个 503、一条 matrix-cell 持全局查询锁 163 秒，以上判据全部是绿的，
@@ -1638,6 +1837,7 @@ def main():
     maybe_digest(state, now)
 
     save_state(state)
+    record_qq_observations(qq_rows, qq_now)
     return 0
 
 

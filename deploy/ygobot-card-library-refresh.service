@@ -1,0 +1,18 @@
+[Unit]
+Description=Refresh local card library snapshot and release dates from ygocdb
+After=network.target
+
+[Service]
+Type=oneshot
+User=ygo
+Group=ygo
+WorkingDirectory=/opt/ygobot
+Environment=TZ=Asia/Shanghai
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/flock -w 120 -E 0 /opt/ygobot/data/cache/batch.lock /usr/bin/python3 /opt/ygobot/tools/refresh_card_library.py
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryHigh=250M
+MemoryMax=350M
+TimeoutStartSec=600

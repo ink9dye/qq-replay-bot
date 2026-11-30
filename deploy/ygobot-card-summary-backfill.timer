@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly card summary backfill
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+Persistent=true
+Unit=ygobot-card-summary-backfill.service
+
+[Install]
+WantedBy=timers.target

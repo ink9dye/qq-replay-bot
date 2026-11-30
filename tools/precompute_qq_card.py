@@ -152,7 +152,7 @@ def _fresh_archive(qq_card_cache, database, code, now):
     return (item.get('version') == qq_card_cache.VERSION
             and isinstance(item.get('payload20'), dict)
             and isinstance(payload, dict)
-            and payload.get('schema') == 2
+            and payload.get('schema') == 3
             and isinstance(built, (int, float))
             and 0 <= now - float(built) <= qq_card_cache.WINRATE_MAX_AGE)
 
@@ -196,7 +196,8 @@ def winrate(args, database, data_dir):
             if (item.get('version') == qq_card_cache.VERSION
                     and isinstance(item.get('payload20'), dict)
                     and isinstance(item.get('payload'), dict)
-                    and item['payload'].get('schema') == 2
+                    and item['payload'].get('schema') == 3
+                    and isinstance(item['payload20'].get('sections'), dict)
                     and isinstance(built, (int, float))
                     and 0 <= now - float(built) <= qq_card_cache.WINRATE_MAX_AGE):
                 skipped += 1
@@ -207,13 +208,8 @@ def winrate(args, database, data_dir):
                                              now, code=code, limit=20)
             # QQ 端只展示 Top5：按同一筛选顺序取前缀 5 行（与 collect(limit=5) 行一致，
             # 已离线验证；notes/limit 字段 QQ 输出不使用）。
-            payload5 = _copy.deepcopy(payload20)
-            for section in (payload5, payload5.get('opening') or {}):
-                matchups = section.get('matchups')
-                if isinstance(matchups, dict):
-                    rows = matchups.get('rows') or []
-                    matchups['rows'] = rows[:5]
-                    matchups['limit'] = 5
+            payload5 = card_winrate.shrink(payload20, 5)
+
         except Exception as exc:
             failed += 1
             emit('winrate_error', code=code, error=type(exc).__name__)

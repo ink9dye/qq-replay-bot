@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh YGO statistics roster every 10 minutes
+
+[Timer]
+OnActiveSec=2min
+OnCalendar=*-*-* *:06,16,26,36,46,56:00
+AccuracySec=20s
+Unit=ygobot-roster-precompute.service
+
+[Install]
+WantedBy=timers.target
