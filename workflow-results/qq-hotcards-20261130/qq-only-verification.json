@@ -1,0 +1,13 @@
+{
+  "python": "3.12.16",
+  "changed_syntax": 3,
+  "tests": 11,
+  "failures": 0,
+  "errors": 0,
+  "reused_format_tests": 7,
+  "total_current_command_cases": 18,
+  "existing_usage_functions": "AST-identical",
+  "runtime_files": 4,
+  "web": "unchanged",
+  "snapshot_format": "unchanged version 1"
+}

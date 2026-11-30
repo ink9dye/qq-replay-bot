@@ -1,0 +1,42 @@
+{
+  "backup": "/opt/ygobot/data/config-backups/qq-hotcards-20261130-164519",
+  "before": {
+    "ygo-qq": {
+      "MainPID": "1706471",
+      "ActiveState": "active"
+    },
+    "ygo-web": {
+      "MainPID": "1706473",
+      "ActiveState": "active"
+    },
+    "ygo-collector": {
+      "MainPID": "1646995",
+      "ActiveState": "active"
+    }
+  },
+  "after": {
+    "ygo-qq": {
+      "MainPID": "1725997",
+      "ActiveState": "active"
+    },
+    "ygo-web": {
+      "MainPID": "1706473",
+      "ActiveState": "active"
+    },
+    "ygo-collector": {
+      "MainPID": "1646995",
+      "ActiveState": "active"
+    }
+  },
+  "qq_state": "online",
+  "qq_commands_inflight": 0,
+  "health": 200,
+  "sha": {
+    "bot/commands.py": "4e3a77509ec913d7af8fca86956ccf2e33fba4bb6c7fbfaad29d5a03f32812e7",
+    "bot/help.py": "02718781689152d95eabeb8b36e939c7e98e3bf01124590eeb9119fd21682b6b",
+    "bot/service.py": "e4a6b2fb572686ee84e5e53722600498197e5998f31947f413aa44e10797c307",
+    "bot/card_usage_pie.py": "daa6d1c407d8dd4f6afc12cd3a6970b0ae009f2641858995bfaf93deceffd130"
+  },
+  "snapshot_format": "unchanged",
+  "scope": "QQ command only; Web/collector/NapCat and timers unchanged"
+}

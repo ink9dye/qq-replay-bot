@@ -1,0 +1,28 @@
+{
+  "results": {
+    "main": {
+      "seconds": 1.0834,
+      "nodes": 5,
+      "rows": 50,
+      "snapshot_built_at": 1796028126.7533214
+    },
+    "side": {
+      "seconds": 0.5257,
+      "nodes": 5,
+      "rows": 50,
+      "snapshot_built_at": 1796028126.7533214
+    },
+    "deck": {
+      "seconds": 0.0598,
+      "nodes": 4,
+      "deck": "60圣音ftk混沌刻魔耀圣无垢大艺术光道",
+      "players": 1,
+      "snapshot_built_at": 1796028126.7533214
+    }
+  },
+  "snapshot_version": 1,
+  "snapshot_built_at": 1796028126.7533214,
+  "latest_selected_match_recorded_at": 1796027820.0,
+  "verified": "production data through deployed handle_text; no QQ messages sent",
+  "permission_and_forward_transport": "covered by local targeted tests"
+}

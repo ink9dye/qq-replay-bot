@@ -125,6 +125,7 @@ SLOW_COMMAND_HINTS = {
     "stats_page": "正在生成统计链接，约几秒…",
     "replays": "正在读取录像目录，约几秒…",
     "top100_pie": "正在读取前百饼图，完成后发到这里。",
+    "top100_hot_cards": "热卡读取中，完成后合并为一条聊天记录。",
     "ocg_pie": "正在读取OCG赛事饼图，首次获取约需几十秒…",
     "card_usage": "使用量统计中，约几秒…",
     "card_flow": "单卡流向统计中，约几秒…",
@@ -801,6 +802,9 @@ class BotService:
             return self._top100_rank_build_text(user, command["rank"])
         if op == "top100_deck":
             return self._top100_deck_text(user, command["keyword"], conversation)
+        if op == "top100_hot_cards":
+            return self._top100_hot_cards_text(user, command.get("keyword", ""), conversation,
+                                              mode=command["mode"])
         if op == "top20_decks":
             from .qq_profile_cache import load_roster_index
 
@@ -931,6 +935,9 @@ class BotService:
                     and int(answer) in pending['players']
                     and self.clock() - pending['time'] <= 300):
                 player = pending['players'][int(answer)]
+                if pending.get("purpose") == "hot_cards":
+                    self._top100_deck_candidates.pop(pending_key, None)
+                    return self._top100_hot_cards_text(user, "", conversation, selected_deck=player)
                 return self._deck_build_text(user, player)
             if self.card_extras.is_guess_answer(conversation or user, answer):
                 return self.card_extras.handle(conversation or user, 'guess_answer', answer)
@@ -1932,7 +1939,11 @@ class BotService:
                               and self.clock() - pending['time'] <= 300)
         # 数字/next 选择类消息在 qq 层记成 unknown；这里把标签补成真实语义，
         # 让后台任务和后续阶段能归因（不改业务行为）。
-        if deck_selection:
+        hot_selection = deck_selection and pending.get('purpose') == 'hot_cards'
+        deck_selection = deck_selection and not hot_selection
+        if hot_selection:
+            command_operation.set('top100_hot_cards')
+        elif deck_selection:
             command_operation.set('deck_select')
         elif (parsed_command.get('op') in (None, 'unknown', 'error')
               and (answer.isdigit() or answer.casefold() == 'next')
@@ -1980,7 +1991,7 @@ class BotService:
             self._price_quote_tasks.add(task)
             task.add_done_callback(self._price_quote_tasks.discard)
             return
-        hint = SLOW_COMMAND_HINTS.get(parsed_command.get('op'))
+        hint = SLOW_COMMAND_HINTS.get('top100_hot_cards' if hot_selection else parsed_command.get('op'))
         if (parsed_command.get('op') == 'game_counts' and parsed_command.get('limit') in (100, 200)
                 and self._statistics_allowed(user_id, conversation)):
             label = '内战' if parsed_command.get('internal') else '参与'
@@ -2494,6 +2505,50 @@ class BotService:
                 return views
 
 
+    def _top100_hot_cards_text(self, user, keyword='', conversation='', *, mode='main', selected_deck=None):
+        from .card_usage_pie import collect_hot_cards, hot_card_messages, load_hot_card_population
+
+        now = float(self.clock())
+        meta = load_hot_card_population(self.store.path, self.data_dir, now)
+        if meta is None:
+            return '前百暂无有效构筑档案，请稍后再查。'
+        valid = [person for person in meta['people'] if meta['latest'].get(person['player'])]
+        if not valid:
+            return '前百暂无有效构筑档案，请稍后再查。'
+        key = (conversation + ':' + str(user)) if conversation else str(user)
+        self._top100_deck_candidates.pop(key, None)
+        decks = {}
+        for person in valid:
+            decks.setdefault(person.get('deck_type') or '未识别', []).append(person['player'])
+        deck = selected_deck
+        if keyword:
+            wanted = keyword.strip().lower()
+            hits = sorted(name for name in decks if wanted in name.lower())
+            if not hits:
+                return f'前100里没有卡组名包含「{keyword}」的有效档案。'
+            if len(hits) > 1:
+                self._top100_deck_candidates[key] = dict(
+                    players={index: name for index, name in enumerate(hits, 1)},
+                    purpose='hot_cards', time=now)
+                choices = [f'{index}. {name}（{len(decks[name])}人）'
+                           for index, name in enumerate(hits, 1)]
+                return TextPages(['\n'.join([f'【热卡 · 选择卡组｜{start + 1}—{min(start + 10, len(hits))}】',
+                    *choices[start:start + 10], '注：5分钟内回复编号选择卡组'])
+                    for start in range(0, len(choices), 10)])
+            deck = hits[0]
+        if deck is not None and deck not in decks:
+            return '该卡组当前没有有效档案，请重新发送「前百热卡 卡组名」。'
+        payloads = collect_hot_cards(self.store.path, self.data_dir, now, mode=mode,
+                                    players=decks[deck] if deck is not None else None,
+                                    snapshot=meta, limit=50)
+        if not payloads:
+            return '暂无可用的备牌净换入记录。' if mode == 'side' else '暂无可统计的主卡记录。'
+        pages = hot_card_messages(payloads, mode=mode, deck=deck)
+        reply = CardReply(pages[0])
+        reply.forward_cards = [{'text': page} for page in pages]
+        return reply
+
+
     def _top100_deck_text(self, user: str, keyword: str, conversation: str = "") -> str:
         from . import qq_profile_cache
         wanted = keyword.strip().lower()
@@ -2628,7 +2683,7 @@ class BotService:
                     self.write_log(f"卡片快路径失败：{type(exc).__name__}: {exc}")
             if fast_reply is not None:
                 reply = fast_reply
-            elif (ranked_count or command.get('op') in ('top100_deck', 'top100_pie', 'card_usage', 'card_flow', 'card_winrate',
+            elif (ranked_count or command.get('op') in ('top100_deck', 'top100_pie', 'top100_hot_cards', 'card_usage', 'card_flow', 'card_winrate',
                                                 'card_profile', 'card_select', 'card_next', 'game_winrate')
                     or text.strip().isdigit() or text.strip().casefold() == 'next'):
                 async with observed_lock(self._statistics_queue_lock()):

@@ -240,6 +240,105 @@ def collect(database, data_dir, now, card_name=None, *, code=None, load_inputs=N
                 total_total=sum(row['total'] for row in valid))
 
 
+def load_hot_card_population(database, data_dir, now):
+    """Use the unchanged card snapshot, preserving its existing storage format."""
+    from . import qq_card_cache
+    meta = qq_card_cache.load_snapshot(database, now)
+    if meta is None:
+        previous = qq_card_cache.snapshot_meta(database) or {}
+        meta = qq_card_cache.build_snapshot(database, data_dir, now, limit=int(previous.get('limit') or 500))
+        qq_card_cache.write_snapshot(database, meta)
+    return meta
+
+
+def _iter_hot_card_inputs(database, data_dir, now, *, players=None, snapshot=None):
+    wanted = None if players is None else {str(player).strip() for player in players}
+    if wanted is not None and not wanted:
+        return
+    meta = snapshot if snapshot is not None else load_hot_card_population(database, data_dir, now)
+    people = meta.get('people') or []
+    if wanted is not None:
+        people = [person for person in people if person['player'] in wanted]
+    latest = meta.get('latest') or {}
+    sessions = meta.get('sessions') or {}
+    usage = sessions.get('usage') or {}
+    builds = set()
+    for person in people:
+        player = person['player']
+        selected = latest.get(player)
+        if selected:
+            builds.add(selected.get('build'))
+            builds.update(row.get('build') for row in usage.get(player) or []
+                          if (row.get('observed_game_no') or 0) > 1)
+    all_copies = meta.get('copies') or {}
+    candidates = {int(code) for build in builds
+                  for code, count in (all_copies.get(str(build)) or {}).items() if int(count) > 0}
+    for canonical in sorted(candidates):
+        copies = {str(build): int(counts[str(canonical)]) for build, counts in all_copies.items()
+                  if int(counts.get(str(canonical), 0)) > 0}
+        name = (meta.get('code_names') or {}).get(str(canonical)) or ('#%d' % canonical)
+        yield canonical, name, latest, people, sessions, copies
+
+
+def collect_many(database, data_dir, now, *, players=None, snapshot=None):
+    """Yield the same usage payload per card from one shared population read."""
+    for inputs in _iter_hot_card_inputs(database, data_dir, now, players=players, snapshot=snapshot):
+        yield collect(database, data_dir, now, load_inputs=lambda: inputs)
+
+
+def collect_hot_cards(database, data_dir, now, *, mode='main', players=None, snapshot=None, limit=50):
+    """Rank existing usage payloads; do not retain all per-card player records."""
+    import heapq
+
+    if mode not in ('main', 'side'):
+        raise ValueError('invalid_hot_card_mode')
+
+    def key(payload):
+        used = sum(row[mode] > 0 for row in payload['records'])
+        return (-used / payload['current'], -payload[mode + '_total'] / used, payload['code'])
+
+    payloads = (payload for payload in collect_many(
+        database, data_dir, now, players=players, snapshot=snapshot)
+        if any(row[mode] > 0 for row in payload['records']))
+    return heapq.nsmallest(limit, payloads, key=key)
+
+
+def hot_card_messages(payloads, *, mode='main', deck=None):
+    """Ten ranks per text node, with notes only at the start and end."""
+    if not payloads:
+        return []
+    title = f'{deck} · 热卡' if deck else '前百 · 热卡'
+    label = '备牌Side' if mode == 'side' else '主卡'
+    current = payloads[0]['current']
+    pages = []
+    for start in range(0, len(payloads), 10):
+        end = min(start + 10, len(payloads))
+        count = f'该卡组{current}人' if deck else f'有档案{current}人'
+        subtitle = (f'{label}｜投入率前50｜{count}｜{start + 1}—{end}' if start == 0
+                    else f'{label}｜{start + 1}—{end}')
+        lines = [title, f'【{subtitle}】']
+        for rank, payload in enumerate(payloads[start:end], start + 1):
+            used = sum(row[mode] > 0 for row in payload['records'])
+            rate = used / payload['current']
+            average = payload[mode + '_total'] / used
+            lines.append(f"{rank}. {payload['name']}｜{rate:.1%} · 平均{average:.2f}张")
+        if start == 0:
+            if mode == 'side':
+                lines.append('注：Side=第2/3局相对首局的净换入，多局取最大值')
+            lines.append(f'注：投入率=携带人数÷{current}人；平均张数只算携带者')
+            if deck and current < 3:
+                lines.append('注：该卡组样本不足')
+        if end == len(payloads):
+            if deck:
+                lines.append('注：发「前百热卡」看全前百主卡，「前百热卡 side」看全前百备牌')
+            elif mode == 'side':
+                lines.append('注：发「前百热卡」看主卡，「前百热卡 卡组名」看单个卡组')
+            else:
+                lines.append('注：发「前百热卡 side」看备牌，「前百热卡 卡组名」看单个卡组')
+        pages.append('\n'.join(lines))
+    return pages
+
+
 def _pie(ax, items, title, prop):
     """items=[(label, value, color)]；小切片不再画外部标签，人数写在标题第二行。"""
     shown = [(label, value, color) for label, value, color in items if value]

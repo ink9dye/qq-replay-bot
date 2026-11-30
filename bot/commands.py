@@ -257,6 +257,13 @@ def parse_command(text: str, *, now: Optional[datetime] = None) -> dict:
         if rest:
             return {"op": "error", "message": "直接发送“前排卡组信息”即可。"}
         return {"op": "top20_decks"}
+    if head == "前百热卡":
+        keyword = " ".join(rest).strip()
+        if len(keyword) > 100:
+            return {"op": "error", "message": "卡组关键词最多100字。"}
+        if keyword.casefold() == 'side':
+            return {"op": "top100_hot_cards", "mode": "side", "keyword": ""}
+        return {"op": "top100_hot_cards", "mode": "main", "keyword": keyword}
     if head == "前百饼图":
         if rest:
             return {"op": "error", "message": "直接发送“前百饼图”即可。"}

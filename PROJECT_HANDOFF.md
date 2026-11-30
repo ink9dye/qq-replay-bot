@@ -13,6 +13,32 @@
 
 ## 最近改动
 
+### 2026-11-30 QQ前百热卡上线（仅新增QQ命令）
+
+- 按维护者最终范围仅发布commands/help/service/card_usage_pie四文件；前50、每10名一个聊天记录节点，支持主卡、Side、卡组主卡，小样本仍列榜。原使用量/快照格式/缓存/表/网页/定时器均保持，帮助与FEATURES同步。
+- 18个当前用例有通过结果；原有结果引用，不再追加测试或巡检。一次生产数据入口验收主卡/Side/卡组完成，未发QQ测试消息；仅重启QQ、online、health200，Web/采集PID未变。数据时间、耗时、三张排版预览见CURRENT_STATE及专题。
+- 回滚 `/opt/ygobot/data/config-backups/qq-hotcards-20261130-164519` 原4文件，仅重启QQ；LF SHA16：commands `4e3a77509ec913d7`、help `02718781689152d9`、service `e4a6b2fb572686ee`、usage `daa6d1c407d8dd4f`。独立基座/API旧候选须先合并本次命令。
+
+### 2026-11-30 前百共用基座批量取数候选（未上线）
+
+- 按维护者“先改基座”要求，在既有共用快照上补全卡/指定玩家读取，逐卡复用使用量结果及流向记录；包含Side独有卡，不受预热Top集限制。无新增表/快照字段/持久缓存，未接热卡命令、未改安卓、未部署或重启。后续热卡按最新前50/一条聊天记录/每10名一个节点，小卡组仍列榜仅注样本不足。
+- Python3.12.16三文件语法及新增6项通过；上轮39项沿用，不重复验证。两源码和用例已并入原候选包，证据见CURRENT_STATE/卡片本地数据专题。回滚本轮两源码至 `.tmp-ops/top100-bulk-base-20261130/before/bot/` 并撤回新用例；LF SHA16：qq_card_cache `bef873411ac545fb`、card_usage_pie `f0c042b5bd82f996`。
+
+### 2026-11-30 API总文档内嵌安卓契约（仅文档）
+
+- 按维护者要求将完整安卓对接契约整合至QUERY_API§11，携卡计数归入§10.4.5，补导航/总表/配置示例；修正独立精简版改名后的链接。候选仍标未上线，未部署或重启。
+- 新章节及链接静态核对通过，沿用39项既有业务结果，不重跑代码测试。QUERY_API LF SHA16 `d99aeca351608f9a`；回滚原件 `.tmp-ops/stats-unified-20261130/QUERY_API-before-integration.md`。
+
+### 2026-11-30 携卡卡组胜率与安卓文档精简候选（未上线）
+
+- 按维护者确认，在使用/起手两个总表的综合、主卡局、Side局标题下加携卡胜率及n；保留四节点和环境基准。原selected直接聚合，schema3追加carried并共用读取/写入/批量兼容检查；缺字段按原现场补一次及后台分批更新，不启动全量。
+- 新增7项及4文件语法通过；上一批32项不重跑，累计39个当前用例有通过结果。对外Markdown按安卓开发方精简为接口与客户端约定。未写生产、未重启；回滚为撤回候选，发布后按实际备份。候选LF SHA16：card_winrate `2f7d8947a11b50f1`、qq_card_cache `fdc88985f85968d7`、batch `24e4fda1069b2685`；详见CURRENT_STATE和单卡胜率专题。
+
+### 2026-11-30 安卓统计与前百四功能基座候选完成（未上线）
+
+- 按维护者批准完成前百饼图/构筑/使用量/流向共用选样及明细，接入安卓白名单、开关/features、错误状态、共用分页/套餐、限额签名ZIP与Range；交付[安卓对接Markdown](workflow-results/stats-unified-20261130/安卓统计接口说明.md)。未改安卓、未写生产运行目录、未重启业务服务。
+- 32个当前用例按改动分组取得通过，Python 3.12.3与JS语法通过；首轮两项夹具错误已定向补测，未重复无关组。25运行文件与线上基线一致。首份成品准备让位于batch.lock和I/O守卫；实际nginx配置候选语法通过、未reload；后续需成品就绪和本轮加载授权。回滚：撤回本地候选，生产当前无变更。候选LF SHA16：qq_card_cache `d2a2fbb772b56719`、query_stats `fca36ddc8422c51e`、portal `39e77fa5d2b0e8a6`；版本只见CURRENT_STATE。
+
 ### 2026-11-30 14:54 前200资格版本与分批排名预存整合
 
 - 按维护者授权整合现有rank_scope/共享排名缓存及原rank-refresh调度，所有Web/QQ成品、档案、候选、响应和矩阵下钻共用成员资格版本；生成/读取两端同门槛，保留历史录像、原分母及按需落盘。临时发布脚本不进入运行依赖。
@@ -46,41 +72,3 @@
 - 改动仅前端：`deckFilter` 增加 `onExclude` 钩子，`deckBatch` 在开启排除60时从已选集合移除 `60` 开头名字并重绘；`summary()` 显示时剔除被排除的 60 名字；卡片统计页脚本版本升到 `20261130no60`。统计口径、取数、缓存未改。
 - 验证：两 JS `node --check`（v24.21.0）通过；线上 8788 静态资源与页面版本引用已确认为新内容；8787/8788 健康 200，三服务 active；未重启任何服务。浏览器需 Ctrl+F5（或重开页面）加载新脚本。
 - LF SHA16：`statistics_autocomplete 0aa111a8a6c76f4d`、`statistics_cards_report af448f1a69a1dc24`、`statistics_cards_report.html c770d9f6ade931d6`；备份 `data/config-backups/no60-display-20261130-1344/`。回滚恢复三文件即可，无需重启。
-
-### 2026-11-30 11:31 线上成果同步 GitHub 与单卡胜率标题
-
-- 维护者确认全部线上改动有用并授权上传 GitHub `master`；以线上最新文件整理源码、部署配置及现行文档，不含数据、备份、凭据与安卓代码。
-- 验证：166 个源文件 LF 摘要核对一致；77 个 Python 文件 py_compile、5 个 JavaScript 文件 node --check 通过。本轮复用既有业务验收，不重跑全量测试。
-- 追加标题「使用胜率较高卡组」→「这张卡好打的卡组」，只改文案。经明确同意、无录制时仅重启 QQ，online、三服务 active、健康 200；Web/采集 PID 未变。
-- 文案版 LF SHA16 `6ce985847468b769`；回滚恢复 `data/config-backups/card-winrate-label-20261130-113052/card_winrate.py`，经批准仅重启 QQ。GitHub 回滚按主题 revert，不直接覆盖生产。
-
-### 2026-11-30 10:40 单卡胜率拆综合/主卡局/Side局（一条聊天记录 6 条）
-
-- 维护者要求：既然已进聊天记录，就按局次拆开，并且综合、主卡局、Side局三种情况的基准胜率都要算。`使用`/`起手` 各出 综合 · 主卡局 · Side局 三条，共 6 条，仍是一条合并转发。
-- 口径：主卡局=该场第 1 局、Side局=第 2/3 局（沿用「对局胜率」），局次未知只进综合；每段自带两臂胜率、差值（不带 pp）、样本数、对前百饼图前5卡组、最好打的卡组与自己的全前200先攻基准。三段共用同一批人口/事实/对手，不新增取源、不改平局与未知处理。
-- 档案 `schema=3`；`schema=2` 旧档案继续按有效结果返回、只出综合两条，不在请求路径重算，由 `ygobot-qq-card-winrate.timer` 每 2 小时一批按热门优先升级（批次锁忙/守卫触发退出 75 自动重试）。
-- 验证：四文件 py_compile；专项 15 项中 5 项为既有旧版式断言失败（与基线一致，未新增），新增六页/schema2 两页/样本数/单条转发用例通过；生产以 ygo 身份读真实数据渲染灰流丽六页（基准 67.8/68.5/67.4%，档案 5.1 KB）。仅重启 `ygo-qq`（1632106→1650205），state=online、健康 200，Web/采集未重启。
-- LF SHA16：`card_winrate 2bd4a3274bb94bfc`、`qq_card_cache ab484ebd3f5a7fc2`、`build_card_winrate_all 5e96630e865ea786`、`precompute_qq_card b584b432c2668c3e`；备份 `data/config-backups/winrate-split-20261130-1030/`、`winrate-split-20261130-1040/`、`-1105/`。回滚恢复对应原件、`chown ygo:ygo`，经批准仅重启 QQ。
-- 注意：`bot/service.py` 线上已合并两边改动——隔壁的 `fact_versions` 跳过 + 本节 `forward_cards` + 命不中现场补算，现为 `eaf139b4f38e6e65`；以后改它必须以线上版为底 diff 后合并，不要用旧副本覆盖。
-- 常态规则（维护者 2026-11-30 确认：预存没命中就现场补算）：`winrate_get` 只认 `schema=3`，旧档案按未命中走实时，`collect(limit=20)` 算完写回 `payload`（前 5 行）+ `payload20`（20 行，同结构），下次即命中。另临时提前跑一轮升级：`flock` + `nice 10` + `ionice -c3`、`--max-seconds 5400`（日志 `data/logs/winrate-catchup.log`）。实测 10:25 档案 663/859 已升 schema 3（10:20 首批 26 张，约 2–3 秒/张）。
-- 四入口同一套逻辑（维护者 2026-11-30 重申）：`payload`（5 行）与 `payload20`（20 行）结构相同、都带 `sections`；QQ/网页/查询 API 统一走 `qq_card_cache.winrate_get(limit, payload_key)`，`statistics_portal` 删掉自带的 gzip 读取与 `_winrate_from_profile` 裁剪；档案 `_fresh` 要求两份都带 `sections`（重建后网页/安卓 API 返回三段）。SHA16：`card_winrate 40af9bd805f77187`、`qq_card_cache d41549d6de02ac1a`、`service 6f4be286310ac236`、`statistics_portal 01ed2667d627ae74`、`build_card_winrate_all 234bd883af208aa6`、`precompute_qq_card c7ced2a535b925fd`；备份 `data/config-backups/winrate-shared-20261130-1110/`。重启 QQ 与 Web（1652669→1654233 / 1535887→…），健康 200。
-- 渲染定稿（Kimi 版式，维护者 2026-11-30 采纳）：一条聊天记录 4 条——使用·总表 / 使用·卡组 / 起手·总表 / 起手·卡组。总表内【综合】【主卡局】【Side局】各三行连续比较，顶部有效小局+读法+差值定义+三段环境基准，底部口径与 n 说明；卡组页只用综合，列「对前百饼图前5卡组」「使用胜率较高卡组」。放弃空格对齐（手机比例字体会歪），差值 `+6.5pp`/`-0.7pp`/`0.0pp`，样本 `n=A|B`，任一侧 n<30 标〔小样本〕。只改渲染，数据与档案 `schema=3` 不变。`card_winrate 3444e0df5ccb3083`；重启 QQ（→1662932，online），健康 200。
-### 2026-11-30 10:12 启动事实同步按版本跳过，重启从 50 分钟降到 3 分钟
-
-- 定位：重启后 `sync_replay_facts` 的签名缓存为空，逐场重解析 5.3 万场（CPU 57%、读 15G、写 2G、48 分钟），并与清理争锁报 `database is locked`。实测 `stat_games` 53,403 条全部 `report_version=4`、缺 0。
-- 改动：`store.fact_versions()` 一次取版本表；`sync_replay_facts` 跳过 `report_version>=VERSION` 的场次，缺行/版本落后照常导入，`YGOPRO_FORCE_FACTS_RESYNC=1` 可强制全量。未加表、未改 schema。
-- 验证：py_compile；`active_observations=0` 重启 collector（1638290→1646995）；10:08:22 索引完成、10:10:05 写出「保留期批量清理完成，下次约 1059 分钟后」；wchar 94MB/3 分钟（旧 2.0GB/41 分钟未完）；`stat_games` 53,403/版本 4 不变；三服务 active、8787/8788=200。
-- SHA16 新 `cc7b19870cba16c5`/`78b14f1aacb8c059`，旧 `1e34bda8b48159d9`/`50fd702dc149e1ab`；备份 `data/config-backups/sync-skip-20261130/`；回滚恢复两文件后经同意重启 collector。只改 `store.py`/`service.py`，未碰 `card_winrate`/UI（隔壁会话）。
-
-### 2026-11-30 09:36 保留期改每日 03:50 批量清理（先删后算）
-
-- 维护者选 B：删除从「逐条到点、≤60 秒轮询」改为每日 03:50 一批，排在 04:08 起卡报等预存之前；对外仍按 28 天过滤，实际窗口 28~29 天。`retention_policy.py` 新增 `next_daily_sweep`，`cleanup_loop` 改按它计时，进程重启先补跑一次并写日志。
-- 验证：服务器 py_compile；五个时刻用例均落到下一个 03:50；`active_observations=0` 时重启 collector（970561→1638290），active、8787/8788=200。重启触发既有 `index-collector` 全量重导入（5.3 万场，>45 分钟仍在跑），首轮清理因 `database is locked` 每 60 秒重试，日志行待确认。
-- 新 SHA16 `01926b86b90845d6` / `50fd702dc149e1ab`，旧 `f156872e646564fa` / `dd04b72b6a769482`；备份 `data/config-backups/retention-daily-20261130/`；回滚恢复两文件后经同意重启 collector。首次真实批量删除预计 12-02 03:50。
-
-### 2026-11-30 09:06 磁盘清理：删旧快照 + 自动清理规则扩展
-
-- 维护者要求执行 A 档并自动化：删除 11-02~11-06 手工整库快照、两份额外 `bot-before-*`、`side-inference` 迁移残留、`wrapup-20261122` 回滚备份与 pip 缓存，共约 3.9G，根分区 76% → 65%（可用 9.3G → 14G）；保留每日 gz、`bot.sqlite3`、replays、卡图，`/root/.cache/ms-playwright` 681M 暂留。
-- `tools/cleanup_disk.py` 扩成规则表：`/tmp` 矩阵副本 18h、备份中间文件 48h、`/tmp/ygobot-*` 7d、`bot-before-*` 7d、`cache/*.migrated-*` 7d、`config-backups` 60d（磁盘 ≥80% 时 14d）；保留 `max(mtime,ctime)` 与 `fuser` 检查，无删除时静默。
-- 验证：服务器 py_compile；`/tmp` 沙箱 + 平移时钟 6 删 4 留、二次运行静默；安装后删除 8 天前 `/tmp/ygobot-sync-20261122-215501`，cron 包装 rc=0；未重启服务，8787/8788=200。
-- SHA16 `d880fea4cd15ec57`；备份 `data/config-backups/disk-cleanup-20261130/`；回滚恢复其中旧脚本为 `/usr/local/sbin/ygobot-disk-cleanup.py`（root:root 644），无需 daemon-reload。
