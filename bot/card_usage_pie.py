@@ -325,7 +325,8 @@ def hot_card_messages(payloads, *, mode='main', deck=None):
         if start == 0:
             if mode == 'side':
                 lines.append('注：Side=第2/3局相对首局的净换入，多局取最大值')
-            lines.append(f'注：投入率=携带人数÷{current}人；平均张数只算携带者')
+            lines.append(f'注：投入率=净换入人数÷{current}人；平均张数只算净换入者' if mode == 'side'
+                         else f'注：投入率=携带人数÷{current}人；平均张数只算携带者')
             if deck and current < 3:
                 lines.append('注：该卡组样本不足')
         if end == len(payloads):

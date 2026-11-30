@@ -1,0 +1,11 @@
+{
+  "command": "前百构筑 60",
+  "flow": "数字消歧→选2按卡组→原构筑入口",
+  "assertions": "completed; execution reached report persistence after the final assertion",
+  "report_write": "server staging-directory PermissionError; recorded locally without replay",
+  "matched_players": null,
+  "entry": "deployed handle_text with current cached roster",
+  "outbound_qq_messages": 0,
+  "build_image_queries": 0,
+  "production_scan": false
+}

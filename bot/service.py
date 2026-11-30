@@ -799,7 +799,7 @@ class BotService:
         if op == "card_search":
             return self._card_query_reply((conversation + ":" + user) if conversation else user, "search", command["query"])
         if op == "top100_rank_build":
-            return self._top100_rank_build_text(user, command["rank"])
+            return self._top100_rank_or_deck_text(user, command["rank"], conversation)
         if op == "top100_deck":
             return self._top100_deck_text(user, command["keyword"], conversation)
         if op == "top100_hot_cards":
@@ -935,6 +935,11 @@ class BotService:
                     and int(answer) in pending['players']
                     and self.clock() - pending['time'] <= 300):
                 player = pending['players'][int(answer)]
+                if pending.get("purpose") == "rank_or_deck":
+                    self._top100_deck_candidates.pop(pending_key, None)
+                    if int(answer) == 1:
+                        return self._top100_rank_build_text(user, player)
+                    return self._top100_deck_text(user, player, conversation)
                 if pending.get("purpose") == "hot_cards":
                     self._top100_deck_candidates.pop(pending_key, None)
                     return self._top100_hot_cards_text(user, "", conversation, selected_deck=player)
@@ -1940,9 +1945,13 @@ class BotService:
         # 数字/next 选择类消息在 qq 层记成 unknown；这里把标签补成真实语义，
         # 让后台任务和后续阶段能归因（不改业务行为）。
         hot_selection = deck_selection and pending.get('purpose') == 'hot_cards'
-        deck_selection = deck_selection and not hot_selection
+        numeric_deck_selection = (deck_selection and pending.get('purpose') == 'rank_or_deck'
+                                  and int(answer) == 2)
+        deck_selection = deck_selection and not hot_selection and not numeric_deck_selection
         if hot_selection:
             command_operation.set('top100_hot_cards')
+        elif numeric_deck_selection:
+            command_operation.set('top100_deck')
         elif deck_selection:
             command_operation.set('deck_select')
         elif (parsed_command.get('op') in (None, 'unknown', 'error')
@@ -1974,7 +1983,9 @@ class BotService:
             return
         if parsed_command.get('op') in ('deck_build', 'top100_rank_build') or deck_selection:
             await self._start_job_with_feedback(
-                self._deck_tasks, receiver, send, "构筑请求已收到，按顺序生成；完成后把结果发到这里。",
+                self._deck_tasks, receiver, send,
+                None if parsed_command.get("op") == "top100_rank_build" else
+                "构筑请求已收到，按顺序生成；完成后把结果发到这里。",
                 lambda result_send, _: self._deck_build_job(
                     user_id, text, conversation, receiver, result_send))
             return
@@ -1991,7 +2002,8 @@ class BotService:
             self._price_quote_tasks.add(task)
             task.add_done_callback(self._price_quote_tasks.discard)
             return
-        hint = SLOW_COMMAND_HINTS.get('top100_hot_cards' if hot_selection else parsed_command.get('op'))
+        hint = SLOW_COMMAND_HINTS.get('top100_hot_cards' if hot_selection else
+                                      'top100_deck' if numeric_deck_selection else parsed_command.get('op'))
         if (parsed_command.get('op') == 'game_counts' and parsed_command.get('limit') in (100, 200)
                 and self._statistics_allowed(user_id, conversation)):
             label = '内战' if parsed_command.get('internal') else '参与'
@@ -2254,6 +2266,19 @@ class BotService:
             return int(row["rank"]) if row else None
         except Exception:
             return None
+
+    def _top100_rank_or_deck_text(self, user, rank, conversation='', *, prepare_only=False):
+        key = (conversation + ':' + str(user)) if conversation else str(user)
+        self._top100_deck_candidates.pop(key, None)
+        keyword = str(rank)
+        if not self._top100_deck_hits(keyword):
+            return rank if prepare_only else self._top100_rank_build_text(user, rank)
+        self._top100_deck_candidates[key] = dict(
+            players={1: rank, 2: keyword}, purpose='rank_or_deck', time=self.clock())
+        return (f'「{keyword}」想查哪一种？\n'
+                f'1. 第{rank}名玩家的构筑\n'
+                f'2. 卡组名包含“{keyword}”的玩家\n'
+                '注：5分钟内回复1或2')
 
     def _top100_rank_build_text(self, user_id, rank: int):
         from . import deck_naming
@@ -2549,7 +2574,7 @@ class BotService:
         return reply
 
 
-    def _top100_deck_text(self, user: str, keyword: str, conversation: str = "") -> str:
+    def _top100_deck_hits(self, keyword):
         from . import qq_profile_cache
         wanted = keyword.strip().lower()
         hits = []
@@ -2574,6 +2599,10 @@ class BotService:
                 if wanted in str(deck).lower():
                     hits.append((row["rank"], row["player"], deck))
         hits.sort(key=lambda item: (item[0], item[1]))
+        return hits
+
+    def _top100_deck_text(self, user: str, keyword: str, conversation: str = "") -> str:
+        hits = self._top100_deck_hits(keyword)
         key = (conversation + ":" + user) if conversation else user
         self._top100_deck_candidates.pop(key, None)
         if not hits:
@@ -2587,6 +2616,7 @@ class BotService:
         lines = [f"前100中卡组名包含「{keyword}」的玩家（{len(hits)} 人）："]
         for rank, player, deck in hits:
             lines.append(f"#{rank} {player} · {deck}")
+        lines.append("注：回复天梯名次选择玩家")
         return "\n".join(lines)
 
 
@@ -2658,7 +2688,17 @@ class BotService:
     async def _deck_build_job(self, user_id, text, conversation, receiver, send):
         try:
             async with observed_lock(self._statistics_queue_lock()):
-                reply = await observed_thread(self.handle_text, user_id, text, conversation)
+                command = parse_command(text)
+                if command.get('op') == 'top100_rank_build' and self.authorized(user_id):
+                    prepared = await observed_thread(self._top100_rank_or_deck_text,
+                        str(user_id), command['rank'], conversation, prepare_only=True)
+                    if isinstance(prepared, int):
+                        await send(receiver, '构筑请求已收到，按顺序生成；完成后把结果发到这里。')
+                        reply = await observed_thread(self._top100_rank_build_text, str(user_id), prepared)
+                    else:
+                        reply = prepared
+                else:
+                    reply = await observed_thread(self.handle_text, user_id, text, conversation)
         except asyncio.TimeoutError:
             reply = "构筑生成超时，请稍后再试。"
         except Exception as exc:

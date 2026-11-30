@@ -1,0 +1,41 @@
+{
+  "backup": "/opt/ygobot/data/config-backups/qq-numeric-choice-20261130-174318",
+  "before": {
+    "ygo-qq": {
+      "MainPID": "1725997",
+      "ActiveState": "active"
+    },
+    "ygo-web": {
+      "MainPID": "1706473",
+      "ActiveState": "active"
+    },
+    "ygo-collector": {
+      "MainPID": "1646995",
+      "ActiveState": "active"
+    }
+  },
+  "after": {
+    "ygo-qq": {
+      "MainPID": "1734375",
+      "ActiveState": "active"
+    },
+    "ygo-web": {
+      "MainPID": "1706473",
+      "ActiveState": "active"
+    },
+    "ygo-collector": {
+      "MainPID": "1646995",
+      "ActiveState": "active"
+    }
+  },
+  "qq_state": "online",
+  "qq_commands_inflight": 0,
+  "health": 200,
+  "sha": {
+    "bot/service.py": "5237de36699bf991f0bf3e2c966f01ee2d2f4e1eed334e83a9d5fac7d7472fb6",
+    "bot/help.py": "a3fae01ad5ca2e4a9ff286c00a73af9b93e3722350100b611eeca327ca464084",
+    "bot/card_usage_pie.py": "a821d9772d9006650241bc604c1a1d2d49806931b1d4d5b776e86defb6dfc9e6"
+  },
+  "snapshot_format": "unchanged",
+  "scope": "QQ numeric choice and help wording; Web/collector/NapCat and timers unchanged"
+}
