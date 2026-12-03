@@ -14,7 +14,7 @@
         ▼
 ygo-collector ── watch 线程 ── 进入对局、保存 .yrp、写 stat_* 表
         │
-        └── share 线程 ── 0.0.0.0:8787（nginx 前置）→ 127.0.0.1:8789 ── /stats/<token>/... 公开统计
+        └── share 线程 ── 0.0.0.0:443（nginx HTTPS 前置）→ 127.0.0.1:8789 ── /stats/<token>/... 公开统计
                                                     │
 ygo-web ── 127.0.0.1:8788 ── StatisticsPortal ◄─────┘（collector 代理转发）
         │
@@ -35,7 +35,7 @@ ygo-qq ── OneBot WS 127.0.0.1:3001 ── Docker: napcat ── QQ
 | `ygo-web` | ygo | `/usr/bin/python3 -m bot.statistics_server --root /opt/ygobot --port 8788` | 127.0.0.1:8788 | 本机统计后台 |
 | `ygo-qq` | ygo | `/usr/bin/python3 /opt/ygobot/linux_boot.py qq` | 无 | QQ 指令与推送 |
 | `napcat`（Docker） | root | 容器 | 127.0.0.1:3001 / 6099 | QQ 协议端 |
-| `nginx` | root | 系统包（1.24） | 0.0.0.0:8787 | 公网反代：限流 / 超时 / 路径白名单 |
+| `nginx` | root | 系统包 | 443 / 8787 / 8443 / 80 | 公开统计HTTPS、兼容API、查询TLS和ACME；限流 / 超时 / 路径白名单 |
 
 `ygo-collector`/`ygo-web`/`ygo-qq` 三个 unit 以及 6 个 `ygo-cloud-watch@c4-*` 实例都是 `Restart=always`、`RestartSec=5`、`WantedBy=multi-user.target`，已 `enable`。
 
@@ -47,12 +47,15 @@ ygo-qq ── OneBot WS 127.0.0.1:3001 ── Docker: napcat ── QQ
 
 | 端口 | 绑定 | 说明 |
 |---|---|---|
-| 8787 | 0.0.0.0（nginx） | 公网入口；安全组放行 `0.0.0.0/0`；只反代到 8789，其余路径 404 |
+| 443 | 0.0.0.0（nginx） | 公开统计/分享HTTPS，证书自动续期；后台经8789代理 |
+| 8787 | 0.0.0.0（nginx） | 网页路径跳HTTPS；watch/replay/health沿原兼容入口，其余路径404 |
+| 8443 | 0.0.0.0（nginx） | 既有查询API TLS入口；管理路径拒绝 |
+| 80 | 0.0.0.0（nginx） | 仅ACME webroot挑战，其余路径404 |
 | 8789 | 127.0.0.1 | share 线程本体（分享页 + 统计 token 校验 + 代理到 8788） |
 | 8788 | 127.0.0.1 | 统计后台，仅本机；通过 `/statistics/access/<key>` 换 cookie |
 | 3001 | 127.0.0.1 | NapCat OneBot WebSocket（docker-proxy） |
 | 6099 | 127.0.0.1 | NapCat WebUI |
-| 22 | 安全组限制 | SSH，密钥登录 |
+| 22 | 云安全组指定来源白名单 | 仅密钥登录，拒绝密码；保留既有管理来源网段 |
 
 ## 代码与数据布局
 

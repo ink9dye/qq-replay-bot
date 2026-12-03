@@ -62,7 +62,7 @@ docs/
 |---|---|
 | 服务器 | `101.201.108.188`（Ubuntu 24.04，2C2G） |
 | 代码 | `/opt/ygobot`（手工 scp，不是 git 仓库） |
-| 入口 | 公网 `http://101.201.108.188:8787`（nginx → 8789）；统计后台 `127.0.0.1:8788` |
+| 入口 | 公网统计 `https://101.201.108.188`（nginx → 8789）；旧8787网页跳HTTPS、兼容接口保留；统计后台 `127.0.0.1:8788` |
 | 服务 | `ygo-collector`、`ygo-web`、`ygo-qq`、`ygo-replay-api`、NapCat（Docker） |
 | 健康 | `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/health` |
 | 现状/交接 | [`core/CURRENT_STATE.md`](core/CURRENT_STATE.md) · [`../PROJECT_HANDOFF.md`](../PROJECT_HANDOFF.md) |

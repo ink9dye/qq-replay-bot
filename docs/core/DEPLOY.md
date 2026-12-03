@@ -8,7 +8,7 @@
 
 | 项 | 值 |
 |---|---|
-| 本地开发目录 | `D:\pythons\qq-replay-bot`（Windows） |
+| 本地交付目录 | 在项目工作区的 `.tmp-ops/delivery-*` 使用与远端同版的干净 `master` 副本 |
 | GitHub | `https://github.com/ink9dye/qq-replay-bot`，分支 `master` |
 | 服务器目录 | `/opt/ygobot` |
 | 服务器是否 git 仓库 | **不是**，只是文件副本 |
@@ -19,6 +19,8 @@ GitHub 只是备份/历史，**服务器不会自动拉取**。改了 GitHub 不
 反向同步线上成果到 GitHub 时，使用干净的 `master` 副本，以线上当前文件的 LF SHA-256 核对基线，逐项下载并按主题提交；不要把旧 Git 文件反向部署。`/etc/systemd/system/` 的项目 unit 与 drop-in 对应保存到 `deploy/`，磁盘清理安装脚本对应 `tools/cleanup_disk.py`。文档沿用工作区已整理的现行目录，不用服务器历史文档覆盖。排除数据、备份、日志、凭据和安卓源码；只有另行批准的新改动才部署和重启对应服务。
 
 ## 2. 标准流程
+
+反向同步 nginx 配置时，以实际加载的 `/etc/nginx/sites-enabled/ygobot` 和 `ygobot-https` 为准。两个 Git 路径 `deploy/backup.sh`、`tools/backup.sh` 目前对应同一份生产备份脚本。仅在 PC 或 WSL 运行的客户端按实际使用的版本收录；本机状态、历史数据、工作草稿和原始日志留在工作区。交付清单按文件说明生产版本，另列本机专用文件。
 
 先据线上最新文件和 LF 摘要核对基线，在本机应用补丁并验收实际将发布的文件。上线前再核对基线、备份、拟发布文件摘要及本次明确授权的服务范围。详见 [发布产物对版](LESSONS.md#以线上基线生成并验收实际发布文件) 和 [重启条件](LESSONS.md#按服务确认重启条件)。
 
@@ -134,7 +136,7 @@ journalctl -u ygo-collector -n 20 --no-pager | tail -10
 - **端口 TIME_WAIT**：已修；若又出现，确认 `bot/share.py` 的 `allow_reuse_address` 没被旧文件覆盖。
 - **配置路径**：`data_dir`、`replay_dir`、`ygopro_dir` 都是 Linux 路径；不要从 Windows 配置直接复制。
 - **服务器不是 git 仓库**：`git pull` 无效，必须 scp。
-- **Windows 上 `git push` 报 `schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS`**：本机 schannel 取不到凭据，改走 OpenSSL 后端即可：`git -c http.sslBackend=openssl push origin master`（只影响这一条命令，不用改全局配置）。另：从工作区推 GitHub 时，仓库在 `D:\pythons\qq-replay-bot`，别把工作区当 git 仓库。
+- Windows 推送时若 schannel 返回 `SEC_E_NO_CREDENTIALS`，可在本轮的 Git 交付目录执行 `git -c http.sslBackend=openssl push origin master`，仅为该命令使用 OpenSSL 后端。
 
 ## 9. 服务器目录里的历史遗留
 

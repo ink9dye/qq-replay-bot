@@ -249,21 +249,40 @@ rm -f /opt/ygobot/tools/wal_guard.py
 22.5 小时无 reset 的原因已定位到「web 僵尸读连接」（见上），但**具体哪条路由/哪段代码**还没定死：只读 fd 探针 11-10 22:48→11-11 01:18 只抓到 1 次泄漏（23:28:53 `db 4→5`），紧邻 `/statistics/api/build` 两次 503 与 `deck-pie.png` 200（都是内网 `Python-urllib`），单样本不足定案。周末按 `PROJECT_HANDOFF` 的 S1 修（close 前 commit/rollback + finalize cursor），验收看日报里的「网页 DB 连接」是否长期 1–2、以及 `walgap` 能否回落。
 ## 磁盘自动清理
 
-每小时第 41 分钟由服务器 cron 以低 CPU 和 I/O 优先级执行 `/usr/local/sbin/ygobot-disk-cleanup.py --apply`；不带 `--apply` 只预览。只匹配下表的已知可再生产物，业务数据（`bot.sqlite3`、`-wal`/`-shm`、`data/replays`、卡图）不在任何规则内。
+由原服务器 cron 以低 CPU 和 I/O 优先级执行 `/usr/local/sbin/ygobot-disk-cleanup.py --apply`；现行频率见CURRENT_STATE，不带`--apply`只预览。只匹配下表的已知产物；主库、WAL/SHM、原录像和卡图不在删除规则内。
 
 | 位置 | 内容 | 年龄阈值 |
 |---|---|---|
 | `/tmp/web-ui-matrix-<8 位后缀>/bot.sqlite3` | 矩阵离线验证副本 | 18 小时 |
 | `/tmp/ygobot-backup-<6 位后缀>.sqlite3` | 每日备份中间文件 | 48 小时 |
 | `/tmp/ygobot-*`（文件或目录） | 一次性验证/暂存产物 | 7 天 |
+| `/tmp/pc-<批次名>-output.tar` | 已完整接收、全部结算且原解包证据仍完整的重复运输包 | 24小时；磁盘≥80%时15分钟，文件年龄和结算年龄均须满足 |
+| `/tmp/{winrate-test,qqprofile-test,qqdeck-test,qqobs-test}/bot/` | 顶层模块 `.py` / `.py.bak-*` 与 `__pycache__/*.cpython-*.pyc` 旧测试副本 | 7天；逐沙箱每轮最多128份 |
+| `bot/*.py.bak-*` | 已有模块的旧代码回滚副本，每模块最新一份始终保留 | 60天；磁盘≥80%时14天；每轮最多128份 |
+| `/var/cache/apt/archives/*.deb` | 已下载的软件包归档，不卸载已安装软件 | 7天；每轮最多128份，须取得APT原有POSIX锁 |
 | `data/bot-before-*.sqlite3` | 改动前的临时整库快照 | 7 天 |
 | `data/cache/*.migrated-*` | 缓存迁移残留 | 7 天 |
 | `data/config-backups/<目录>` | 配置/代码回滚备份 | 60 天；磁盘 ≥80% 时 14 天 |
+| `data/replay-compat/pc-batches/<已结算批次>/returned/output/*.json` | 无损压缩逐份证据；内容仍保留并可透明读取 | 已完整结算、身份/回执相符、无活跃租约后，沿用正常/压力等待窗口 |
+| `data/replay-compat/results/*.json`、`copies/*.yrp`及已结算旧批次材料 | 仅首次覆盖完成后，原件在磁盘及主库索引均不存在时按预算回收 | 额外保护期及轮转见CURRENT_STATE；最新续跑批次、未结算/活跃/未知材料保留 |
 
 - 年龄按 `max(mtime, ctime)` 判定：刚复制进来但 mtime 很旧的文件不会被误删（2026-11-30 沙箱实测）。只处理属主 root/`ygo`、单硬链接、非组或其他人可写的常规文件；目录要求非软链接。删除前用 `fuser` 确认无进程打开，删除前再 `lstat` 一次防并发替换。
-- 只打印删除和错误，经 `systemd-cat` 写入 journal（`journalctl -t ygobot-disk-cleanup --no-pager`）。无删除时静默，避免每小时刷日志。journald 自身已限 `SystemMaxUse=200M`，不再另做日志清理。
+- 经 `systemd-cat` 写入 journal（`journalctl -t ygobot-disk-cleanup --no-pager`）；原规则只打印删除和错误，回传包另记保留/退让理由，便于区分无可删文件、证据不完整与资源忙。journald 自身已限 `SystemMaxUse=200M`，不再另做日志清理。
+- 回传包规则复用现有P2公平调度、`batch.lock`、前台和资源守卫，每轮最多20秒/16包。核对 `returned/verified.json` 与 `progress.pc_imported` 的身份和包摘要、完整接收/结算位图、原包dev/inode/size/mtime及全部索引解包文件的存在、类型、属主和大小；删除前再查活跃租约与占用。缺少新版回执、未结算、仍在使用或证据变化时保留，并写明原因；资源忙则退让。没有整库哈希、原生重放或重新计算统计。
+- **批次目录不是垃圾目录**：逐份验证证据在仍被原录像使用、首次覆盖未完成、未结算或有活跃租约时保留；完整旧批次允许无损压缩，不改变证据内容。首次覆盖完成且原件在磁盘与现有主库索引都不存在后，才按保护期/预算回收已到期材料。原目录或主库不可读、改名/身份不明均保留；原片、仍有效的正式副本、未结算批次和运行环境不由此清空。具体边界见[录像材料生命周期](REPLAY_LIBRARY_20261106.md#有界内存与材料生命周期2026-12-03)。
+- 旧测试代码只限表中四个已识别沙箱，源码/标准CPython字节码副本逐文件处理，根目录/报告/JSON/录像/其他缓存/未知目录均保留。检查 `/proc` 的cwd、参数和环境对沙箱的引用（不输出或保存其内容），无法确认或预算不足即保留，再逐文件按原年龄/属主/权限/硬链接/占用规则删除。与回传包、模块备份、APT下载包共用同一次P2槽、守卫和20秒执行预算；公平等待批锁另计，原最长等待不变。不新增定时器，不调整业务缓存或卡图库的保留政策。
+- 模块备份只处理当前同名 `.py` 仍存在的常规文件，按可信备份的最新mtime/ctime排序，最新一份不受年龄或磁盘压力影响；其余沿用配置备份的既定年龄。APT只处理根目录旧 `.deb`，用原有 `archives/lock` 的 `fcntl.lockf(LOCK_EX|LOCK_NB)` 与包管理器互斥，锁忙即保留；不创建/删除锁，不触碰已安装软件、索引、配置或 `partial/`。
+- 容器层按Docker自身的容器/镜像引用和空间账目判断，不直接删 `/var/lib/containerd` 或快照文件。当前归属与是否可回收只见CURRENT_STATE；没有闲置对象时不执行无意义的prune，QQ观察期内不重启/升级NapCat，不动其登录数据。
 - 手工预览：`sudo /usr/bin/python3 /usr/local/sbin/ygobot-disk-cleanup.py`。沙箱测试可用 `YGOBOT_DATA_DIR`、`YGOBOT_TMP_DIR` 指向临时目录。
 - 验证（2026-11-30）：服务器 `py_compile`；`/tmp` 沙箱 + 平移时钟夹具覆盖过期、未过期、ctime 保护、目录递归、幂等，结果 6 删 4 留，第二次运行静默；安装后 `--apply` 删除 8 天前的 `/tmp/ygobot-sync-20261122-215501`，cron 包装运行 `rc=0`，未重启任何服务，8787/8788 均 200。
-- 脚本 SHA256 `d880fea4cd15ec57…`，旧版 `5d74ce45732801d0…`；备份 `data/config-backups/disk-cleanup-20261130/ygobot-disk-cleanup.py.bak`（含旧 cron 备份）。回滚：恢复该备份为 `/usr/local/sbin/ygobot-disk-cleanup.py`（`root:root 644`），无需 `daemon-reload`；彻底停用移除 `/etc/cron.d/ygobot-disk-cleanup`。
+- 验证（2026-12-02）：`python3 -m py_compile tools/cleanup_disk.py tools/test_cleanup_disk.py`；`python3 tools/test_cleanup_disk.py`，12项覆盖实际删除/预览/幂等、租约、未结算、身份/包变化、缺失证据、软链接、正常/压力保留期、前台/占用、旧回执/预算及普通暂存文件。一次生产实际执行和入口结果见本轮证据（本地 `workflow-results/disk-cleanup-20261202/deployment.json`），不重跑旧业务测试。
+- 同日追加仅运行 `python3 tools/test_cleanup_disk.py OldTestCodeCleanupTests` 的4项新增用例及变更语法，覆盖已知旧源码的分批推进/报告保留、新文件/进程/前台/预算保护、软链接及实际进程引用读取；原12项直接复用。安装后一次入口的真实回收或退让见补充证据（本地 `workflow-results/disk-cleanup-20261202/extra-deployment.json`），不以补充发布追加健康或旧测试。
+- 同日按维护者“小冗余也清”指示补旧字节码、非最新模块备份和APT归档，运行5项新用例及仅受分批上限影响的1项旧用例。首次APT删除用例默认WSL uid1000不符合root缓存场景，生产代码正确保留；改为root夹具，仅补该失败项和加强后的实际跨进程POSIX锁用例，其余通过结果复用。原12+4组未重跑，语法仅检查实际变化文件。见首轮定向输出（本地 `workflow-results/disk-cleanup-20261202/small-tests.txt`）、root场景补验（本地 `workflow-results/disk-cleanup-20261202/small-tests-root.txt`）及本次安装执行（本地 `workflow-results/disk-cleanup-20261202/small-deployment.json`）。
+- 本轮安装入口遇资源忙后，由有绝对截止的一次性程序按原资源守卫等待，仅在资源允许时申请原P2槽；取得窗口后完成一批即退出，其余交原cron。实际逐文件删除及分类见回执（本地 `workflow-results/disk-cleanup-20261202/small-cleanup-result.json`），未为取得结果放宽负载/前台保护，也没有手动重跑旧测试或健康检查。
+- 2026-12-03的材料维护复用该P2执行段，压缩与到期回收共用预算；为避免某类长期无机会，按时段安排先后顺序。已完成压缩的批次跳过重复头部校验，已取得的结算证明在同一锁内复用。实际吞吐与周期调整只见CURRENT_STATE；不放宽前台/内存/I/O守卫，不借维护频率变化重跑业务测试。
+- 当前安装版本、空间及生产备份路径只见 [CURRENT_STATE](../core/CURRENT_STATE.md)。回滚前diff线上最新与本轮发布版，只恢复本轮备份脚本为 `/usr/local/sbin/ygobot-disk-cleanup.py`（`root:root 644`）；cron未改，无需 `daemon-reload` 或业务重启。已删除的冗余运输包不会随脚本回滚恢复，解包证据和业务成品保持；彻底停用可移除 `/etc/cron.d/ygobot-disk-cleanup`。
 - 边界：本任务只回收“可再生成/已过期”的产物，不解决主库、录像和每日 gz 备份的增长；那部分要靠保留期或扩盘，不能靠清理脚本。
+- **备份失败与峰值空间防护（2026-12-03）**：本地`deploy/backup.sh`对应线上`tools/backup.sh`，保留原04:15 cron、压缩方式、`-mtime +3`和WAL守卫。开始前按主库文件体积、近期压缩备份体积（至少主库的四分之一，再留20%压缩估量余量）与既有2GiB服务红线检查空间；不足退出75并记录skip，不生成整库副本。EXIT/INT/TERM回收本轮SQLite/压缩临时件，压缩成功才在备份目录内原子发布，失败不覆盖同日既有成品。该预检是业务保护，不代表已完成当天备份；磁盘余量恢复至预算之前，新备份仍待恢复。SIGKILL/断电不执行shell trap，残件仍交既有已知临时件规则，不改变其48小时年龄阈值。
+- 该变更一次`bash -n`及三个隔离用例覆盖成功成品、压缩失败保留旧成品/无残留、空间不足无临时件；不跑真实整库备份或全库校验。证据见备份生命周期验证（本地 `workflow-results/resource-incident-20261203/backup-validation.json`），一次安装后的实际预算入口见部署（本地 `workflow-results/resource-incident-20261203/backup-deployment.json`）。生产LF版本/备份回滚位置只见CURRENT_STATE；回滚先diff最新，仅恢复该shell脚本并保留ygo:ygo/0755，无需业务重启，不重建已清理失败件。
+- **录像保留不等于总容量封顶**：原录像按既有每日到期清理；PC修复批次、逐份证据、正式副本、运行环境和整库备份不因有新录像就一对一删除。现有PC证据保留边界保持；是否随源录像到期回收仍须独立明确。磁盘写满还会使SQLite删除报错，不能指望满盘后原到期任务必然自行释放空间。异常清理只针对确认失败、无人使用的具体中间件，不把整批目录当垃圾删除。
 - 容量基线（2026-11-30 实测）：主库 53,353 场 / 27.5 天、4.14G、`freelist 0`；首个到期点 **12-01 21:16**，但 2026-11-30 起保留期改为每日 03:50 批量删除，实际首批在 **12-02 03:50**，此后每天 03:50 约删 2,000 场，库文件停在峰值约 4.2G（SQLite 不缩体积，空页复用），录像约 2.4G。此前 2.2G→4.1G 的增长是 11-17 把保留期 14→28 天后的“填窗”，不是稳态增长，不能用它外推。见[每日批量清理](RETENTION_SWEEP_20261130.md)。

@@ -726,6 +726,18 @@ unset TOKEN
 
 内部 `/statistics/api/query-*` 不是公网对接入口；它们要求本机Host/来源、owner cookie及内部头，由服务端查询层调用。
 
+### 只读证据契约（query-evidence v1，本地候选）
+
+客户端在既有 `GET /query-api/card/{code}/winrate` 上显式传 `precomputed_only=1`，可附 `limit=1..20` 和 `allow_stale=0|1`（默认 1）。省略只读参数时使用原接口。证据请求沿既有身份和限流入口，仅读已发布胜率档案。完整结果及已知卡的真实零样本返回 200；未就绪返回 503，`error=evidence_not_ready`，具体原因在 `reason`。通用参数、身份、限流错误仍走原 HTTP 状态。结构见[版本 1.0 JSON Schema](query-evidence.schema.json)。
+
+`meta.provenance` 含成品 `artifact`、指标段 `metrics` 和卡号 `card`。时间为 Unix 秒；`built_at` 取原档头，`as_of` 优先取成品明示时间，其次取已保存的 `generated_at`。`saved_at` 仅取明示字段。资格新旧以原档头及已发布的双方前 200 资格快照作比较；参考快照须在其刷新有效窗口、格式与质量相符。没有可确认的参照时 `stale=null`，严格模式返回 `membership_incompatible`。绝对最大年龄仍守原胜率档案 24 小时限制。过短的旧档返回 `limit_exceeded_short_archive`。空值表示没有相应证据。
+
+指标段以玩家小局视角为单位，`snapshot_current` 指资格快照中的名次。原始 API 的 `matchups.base.rate` 按胜、负、平合计作分母；QQ 格式化百分比用胜加负。证据返回原字段，缺失计数取对应原始 `unknown_outcome`，没有可确认的排除计数或单局时间时保留 null。
+
+只读模式由请求选择，门户环境变量 `YGO_QUERY_EVIDENCE=0` 可关闭该通道并返回 503 `evidence_disabled`。网关在鉴权后使用已有轻请求槽即时准入，达到上限按原规则返回 429。证据分支跳过统计队列、响应缓存、现场聚合和成品发布；普通访问审计及真实前台保护继续生效。
+
+生产加载与备份位置见[现状记录](../core/CURRENT_STATE.md)。回滚前对照逐文件清单（本地 `workflow-results/query-evidence-20261203/manifest.json`）核对线上最新差异，按本次备份恢复被替换文件，对部署前不存在的文件先确认没有后续改动。加载回滚涉及 Web 和承载 8791 的采集器，须按当次授权安排窗口。
+
 ## 等价查询结果复用
 
 - 单卡使用量、流向和胜率复用 QQ 的计算和可用快照。缓存快路径和实时回退使用同一套 API 返回字段、截断及未知分母映射。
@@ -736,7 +748,7 @@ unset TOKEN
 ## 11. 安卓四项统计接口（候选，未上线）
 
 本节内嵌完整客户端契约；接口尚未上线，开放状态以 `/query-api/me.features` 为准。
-发给安卓开发方的独立精简版：[安卓统计接口说明](../../workflow-results/stats-unified-20261130/安卓统计接口说明.md)。
+发给安卓开发方的独立精简版：安卓统计接口说明（本地 `workflow-results/stats-unified-20261130/安卓统计接口说明.md`）。
 
 ### 11.1. 能力发现与鉴权
 
@@ -848,3 +860,55 @@ JSON中重复参数用数组，卡组名直接写名称。准备仍在排队时�
 - 录像分页和套餐数据由网页与查询 API 共用。ZIP 复用原筛选／打包器，在原重查询队列中准备落盘成品；前200条件成品沿用 `rank_membership_version`，生成前后资格须一致。导出下载最多2连接，复用既有令牌桶合计96KiB/s；签名URL不得写入访问日志。
 - 已有单卡胜率接口的携卡字段见§10.4.5，与QQ/Web共用同一结构。前百四项基座机制见[卡片数据专题](CARD_LOCAL_DATA_20261123.md)。
 - 候选验证、首份成品和待加载状态见[当前状态](../core/CURRENT_STATE.md)。生产加载仍需批准；回滚先关闭新开关，再按发布清单恢复源码与nginx配置，不改NapCat。
+
+## 只读证据与离线研究同步
+
+通道 A 用查询 access 经 TLS 8443、网关 8791 和门户 8788 读取已发布成品。通道 B 用独立研究授权经受保护连接访问 8792，供 WSL 按摘要增量同步。下表中的 WP 编号表示交付归属，生产加载状态以现状页为准。
+
+| 通道 | GET 路由 | 返回与范围 |
+|---|---|---|
+| A · 1.0 已上线 | `/query-api/card/{code}/winrate?precomputed_only=1` | 原双方前 200 胜率成品，冻结原字段、七个原因码、开关、默认参数及 1.0 Schema。 |
+| A · WP1 | `/query-api/evidence/card/{code}/profile` | 卡片资料、前百使用率、前百流向、双方前 200 胜率。 |
+| A · WP2 | `/query-api/evidence/meta/overview` | 名册卡组分布、覆盖和未识别数，引用默认矩阵与卡报。 |
+| A · WP2 | `/query-api/evidence/meta/matrix`、`/query-api/evidence/meta/matrix-cell`、`/query-api/evidence/meta/card-report` | 双方前 200 母矩阵及同代格子、默认 min10 卡报，其他参数须命中相应成品。 |
+| A · WP2 | `/query-api/evidence/player/{name}/decks`、`/query-api/evidence/player/{name}/side-plan` | 由选中构筑 digest 关联已保存的构筑与换备，保留推测标记和样本口径。 |
+| A · WP2 | `/query-api/evidence/replay/{digest}` | 已有的小局与场次定位、局号、结果及来源。 |
+| B · WP3–4 | `/replay-api/env-manifest`、`/replay-api/changes?cursor=…&limit=…`、`/replay-api/artifacts/{sha256}` | 读取固定发布水位的环境清单、分页变更与原字节。源码及已完成备份单独授权。 |
+
+### 单卡画像与 1.1 契约
+
+`sections` 默认选四段，可用逗号指定 `card_meta,usage,flow,winrate` 中的非重复子集。`limit` 默认 20，范围 1–20。画像的前百使用率给出投入分布与合计，流向按原顺序裁剪卡组行，并保留总行数。后台在原胜率批次的资源守卫和预算内，将同一前百快照的两段按规范卡号原子发布。一张卡的快照代由原 `built_at` 标识。尚未轮到的卡返回段级缺件。线上只点查单卡成品和本地卡号索引。
+
+`meta.schema_version="1.1"` 使用独立 Schema。七种 `kind` 分别为 `card_profile`、`meta_overview`、`matrix`、`card_report`、`player_build_side`、`replay_locator`、`research_sync_manifest`。每段以 `artifact_ref` 关联本响应的成品来源，指标单列排名基准、双方范围、样本单位、纳入条件、分母、缺失与排除数及源时间。网页资格用 `snapshot_current`，录制时资格用 `recorded_at`。实体保留请求号、规范号及映射来源。胜率段在内存中转换，来源标为 `source_schema_version="1.0"`。未知值为 `null`，确证为零或确证无项才写 0 或空数组。[1.1 Schema](query-evidence-1.1.schema.json)
+
+状态按实际请求段计算。全部就绪返回 200 `ready`，部分就绪返回 200 `partial`，全缺返回 503 `evidence_not_ready`。缺段保留 `status="not_ready"`、`data=null` 和原因。`allow_stale=1` 为默认值，受原成品保留龄和兼容条件约束。`allow_stale=0` 仅接收可证明 `stale=false` 的段。卡库没有新鲜度声明时为 `null`。前百投影超过原新鲜期为旧，保留上限为原快照的两小时。非法参数 400，未认证 401，轻槽满立即返回 429。`YGO_QUERY_EVIDENCE=0` 关闭证据读取。
+
+### 分包边界与验收
+
+| 工作包 | 交付和离线签收条件 |
+|---|---|
+| WP1 | 固定 1.1、四段单卡画像及生产者点查投影。旧 1.0 回归、真实双跳 HTTP、等价卡、确证零样本、短档、拒旧、限流和在线零补算均通过。 |
+| WP2 | 环境、矩阵格、卡报、构筑、换备和典型局定位。核对成品分母与顺序，验证同代矩阵、同 digest 构筑、真实空结果及缺件响应。 |
+| WP3 | 原低优先级批次登记材料，原子提交清单和变更水位。覆盖分页、替换、删除、迟到 sidecar、中断及重跑。 |
+| WP4 | 8792 只读传输与 WSL 增量客户端。覆盖首拉、摘要复用、续传、游标失效和权限隔离，HTTP 内目录扫描及打包次数为零。 |
+| WP5 | 标准库客户端、工具契约和脱敏 D0 包。相同输入可复现，数字可回溯到单元格，核对前四包 SHA；原生重放逐字段比对需有匹配指纹的授权样本。 |
+
+每包以一条命令、退出码、清单与不超过 40 行的摘要签收。生产窗口另核整文件摘要、授权 TLS 链、实际成品及业务健康；B 需真实首代、独立研究授权与低峰增量传输记录。QQ 延后加载单独记录。[当前状态](../core/CURRENT_STATE.md)
+
+### 客户端、D0 输出与离线签收
+
+通道 A 共九个固定操作（八个 1.1 操作及一个固定带 `precomputed_only=1` 的 1.0 操作）。通道 B 的三条传输路由由同步宿主使用。机器契约见 [OpenAPI 3.1](evidence-openapi-1.1.json)、[MCP 工具表](evidence-tools-1.1.json)、[1.1 响应](query-evidence-1.1.schema.json) 和 [1.0 响应](query-evidence.schema.json)。宿主将工具的 name 和 arguments 交给 `tools.evidence_client.dispatch_tool_call`，仅配置查询 access 和受信任的 origin。矩阵列和卡报最小游戏数在工具中统一使用 `column` 和 `min`。
+
+在候选根目录运行 `python tools/build_d0_pack.py --synced-root <WP4目录> --output <新目录>`；在线取证使用 `--api` 和宿主管理的 `YGO_QUERY_ACCESS_TOKEN`、`YGO_QUERY_ORIGIN`。同步源固定读取已提交索引中的矩阵、卡报及卡库。模型使用 `d0_pack.json`，两份文件存放于本机私有目录。`citation_manifest.json` 仅供本机复核：按行的 src_id 查列，再按 source 找来源。B 的指针相对于原文件或解码后的 body；A 的指针相对于 HTTP JSON。A 的响应字节 SHA 与上游成品 SHA 分开记账，后者未公布时为 null，核实原文件摘要时可使用 B，也可在 --api 后加 --verified-root 指向已同步目录，逐项核对同代成品与卡库。跨请求补齐矩阵时，列引用的 source 和 pointer 指向对应筛选响应。数据时间沿用成品声明。
+
+下列命令用于保存了各包冻结前后摘要和验收产物的原始 WORKDIR，供还原当时的发布过程。普通 Git 检出中的客户端入口为 `tools/evidence_client.py`、`tools/sync_research.py` 和 `tools/build_d0_pack.py`，回归用例在 `tests/`。
+
+```text
+python tools/verify_evidence_wp1.py
+python tools/verify_evidence_wp2.py
+python tools/verify_evidence_wp3.py
+python tools/verify_evidence_wp4.py
+python tools/verify_evidence_wp5.py
+```
+
+结果位于项目根目录 `workflow-results/research-evidence/wp1/` 至 `wp5/`。部署分组与回滚步骤见同目录 `RELEASE_RUNBOOK.json`。原生样本对照可传 `--native-sample-dir`，目录内 expected.json 和 actual.json 分别为授权参考与本地重放记录，均需附上 engine、database、script 三项 SHA-256 环境指纹。
