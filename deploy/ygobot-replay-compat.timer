@@ -1,0 +1,11 @@
+[Unit]
+Description=Resume native replay compatibility sweep
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=20s
+RandomizedDelaySec=20
+Unit=ygobot-replay-compat.service
+
+[Install]
+WantedBy=timers.target

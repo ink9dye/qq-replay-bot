@@ -1,0 +1,23 @@
+[Unit]
+Description=Bounded native replay compatibility verification and repair
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ygo
+Group=ygo
+WorkingDirectory=/opt/ygobot
+Environment=PRECOMPUTE_TASK=replay-compat
+Environment=PRECOMPUTE_PRIORITY=P2
+ExecStart=/usr/bin/python3 /opt/ygobot/tools/repair_replays.py --budget 120 --limit 100 --scan-limit 1000
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=35%
+MemoryMax=192M
+MemorySwapMax=0
+TasksMax=12
+TimeoutStartSec=145
+KillMode=control-group
+NoNewPrivileges=true
+PrivateTmp=true
+
