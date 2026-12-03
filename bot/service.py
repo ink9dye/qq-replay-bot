@@ -1081,7 +1081,7 @@ class BotService:
         try:
             link = self.share.create_stats_link(user_id, hours=effective)
         except Exception as exc:
-            self._log_stats_link_error(exc, 'shared_connection')
+            self._log_link_error('统计', exc, 'shared_connection')
             # A failed long-lived QQ connection must not make every later link
             # request fail. Recover through the same Store/ShareApp operations
             # on a short-lived connection; never replace the shared Store.
@@ -1096,7 +1096,7 @@ class BotService:
                     recovery.public_url_provider = original.public_url_provider
                     link = recovery.create_stats_link(user_id, hours=effective)
             except Exception as recovery_error:
-                self._log_stats_link_error(recovery_error, 'fresh_connection')
+                self._log_link_error('统计', recovery_error, 'fresh_connection')
                 return "统计链接暂时生成失败，请稍后再试。"
         note = "" if link["public"] else "\n还没有配置公网地址，这个链接只能在本机打开。"
         if hours <= 0:
@@ -1107,7 +1107,7 @@ class BotService:
             validity = f"{hours:g} 小时内有效"
         return f"统计网页（{validity}）：{link['url']}" + note
 
-    def _log_stats_link_error(self, error, stage):
+    def _log_link_error(self, kind, error, stage):
         # Exception text can contain credentials/URLs. Record types and SQLite
         # codes only, including ShareLinkUnavailable's chained original error.
         chain = []
@@ -1117,7 +1117,7 @@ class BotService:
                 category += ':' + str(getattr(error, 'sqlite_errorcode', 'unknown'))
             chain.append(category)
             error = error.__cause__
-        self.write_log('统计链接生成异常 stage=' + stage + ' errors=' + '/'.join(chain))
+        self.write_log(kind + '链接生成异常 stage=' + stage + ' errors=' + '/'.join(chain))
 
     def visible_replays(self, user_id: str, player: str) -> Optional[list[dict]]:
         sub = self.store.get_subscription(user_id, player)
@@ -1153,6 +1153,29 @@ class BotService:
             return (str(user_id), player, None)
 
 
+    def _deck_share_link(self, user_id, player, rows, deck_ids, now):
+        try:
+            with phase('deck_share_link'):
+                return self.share.create_link(
+                    user_id, player, [row['id'] for row in rows],
+                    now - REPLAY_WINDOW_SECONDS, deck_replay_ids=deck_ids)
+        except Exception as exc:
+            self._log_link_error('构筑', exc, 'deck_share_link')
+            return {}
+
+    @staticmethod
+    def _deck_ydk_line(link, inferred):
+        if not link:
+            return 'YDK：下载链接暂时生成失败，请稍后重试。'
+        if not link.get('public') or not link.get('url'):
+            return 'YDK：公网暂未连接，下载链接暂不可用。'
+        url = link['url'].rstrip('/') + '/build-ydk'
+        if not inferred.get('cards'):
+            return 'YDK：' + url
+        if inferred.get('conflict'):
+            return 'YDK：' + url + '（推测 Side 有冲突，未并入）'
+        return 'YDK：' + url + '?inferred=1（含推测 Side）'
+
     def _deck_build_text_cached(self, user_id, player, cached):
         """用 qq-profiles 的构筑快照出文字；分享链接仍按当前用户实时生成。"""
         result = cached.get('result') or {}
@@ -1161,31 +1184,11 @@ class BotService:
         if not result or not image or not deck_ids:
             return None
         now = float(self.clock())
-        public_ready = bool(self.share.public_base())
         with phase('deck_visible_replays'):
             rows = [row for row in (self.visible_replays(user_id, player) or [])
                     if safe_replay_file(self.replay_root, row['rel_path'])]
-        try:
-            with phase('deck_share_link'):
-                link = self.share.create_link(
-                    user_id, player, [row['id'] for row in rows],
-                    now - REPLAY_WINDOW_SECONDS, deck_replay_ids=deck_ids)
-        except Exception:
-            return "分享链接暂时生成失败，请稍后再试。"
-        if not link.get('public'):
-            public_ready = False
-        inferred = result.get('inferred_side') or {}
-        include_inferred = bool(inferred.get('cards')) and not inferred.get('conflict')
-        ydk_url = (link['url'].rstrip('/') + '/build-ydk' + ('?inferred=1' if include_inferred else '')
-                   if link.get('url') else '')
-        if not inferred.get('cards'):
-            ydk_note = ''
-        elif include_inferred:
-            ydk_note = '（含推测 Side）'
-        else:
-            ydk_note = '（推测 Side 有冲突，未并入）'
-        ydk_line = (f"YDK：{ydk_url}{ydk_note}" if public_ready and ydk_url
-                    else "YDK：公网暂未连接，链接暂不可用（构筑图仍见下）")
+        link = self._deck_share_link(user_id, player, rows, deck_ids, now)
+        ydk_line = self._deck_ydk_line(link, result.get('inferred_side') or {})
         selected = result.get('selected') or {}
         person = result.get('person') or {}
         recorded = selected.get('recorded_at')
@@ -1206,7 +1209,7 @@ class BotService:
             text += '\n此图为当前观测构筑，首局尚未确认。'
         return CardReply(text, 'base64://' + base64.b64encode(image).decode('ascii'))
 
-    def _deck_build_text(self, user_id: str, player: str):
+    def _deck_build_text(self, user_id: str, player: str, *, cache_only=False):
         """构筑 玩家名：最新构筑图（base64）+ 本链接的 ydk 下载地址。"""
         cache_key = self._deck_cache_key(user_id, player)
         cached = self._deck_cache.get(cache_key)
@@ -1218,21 +1221,20 @@ class BotService:
             from . import qq_profile_cache
             disk = qq_profile_cache.load_build(self.data_dir, player, self.clock())
             if disk is not None:
-                latest = qq_profile_cache.latest_record(self.store.path, player)
-                if latest <= float(disk.get('latest_recorded_at') or disk.get('built_at') or 0):
-                    reply = self._deck_build_text_cached(user_id, player, disk)
-                    if reply is not None:
-                        self._record_cache('deck_build', 'hit')
-                        return reply
+                reply = self._deck_build_text_cached(user_id, player, disk)
+                if reply is not None:
+                    self._record_cache('deck_build', 'hit')
+                    return reply
         except Exception:
             disk = None
+        if cache_only:
+            return None
         self._record_cache('deck_build', 'miss')
         with phase('deck_index_replays'):
             self.index_player_replays(player)
         from .match_history import recover_sessions_from_prefix
         with phase('deck_recover_sessions'):
             recover_sessions_from_prefix(self.store, self.replay_root, player)
-        public_ready = bool(self.share.public_base())
         now = float(self.clock())
         with phase('deck_visible_replays'):
             rows = [row for row in (self.visible_replays(user_id, player) or [])
@@ -1243,16 +1245,7 @@ class BotService:
                         and safe_replay_file(self.replay_root, replay['rel_path'])]
         if not deck_ids:
             return f"没有找到 {player} 最近28天的有效录像，暂时没有构筑图。"
-        try:
-            with phase('deck_share_link'):
-                link = self.share.create_link(
-                    user_id, player, [row['id'] for row in rows], now - REPLAY_WINDOW_SECONDS,
-                    deck_replay_ids=deck_ids,
-                )
-        except Exception:
-            return "分享链接暂时生成失败，请稍后再试。"
-        if not link.get('public'):
-            public_ready = False
+        link = self._deck_share_link(user_id, player, rows, deck_ids, now)
         from .statistics_build_detail import query as build_query
         with closing(sqlite3.connect(self.store.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
             db.row_factory = sqlite3.Row
@@ -1261,17 +1254,7 @@ class BotService:
                 result = build_query(db, self.replay_root, now, player)
         if result is None:
             return f"没有找到 {player} 的有效构筑（最近28天没有可用录像）。"
-        inferred = result.get('inferred_side') or {}
-        include_inferred = bool(inferred.get('cards')) and not inferred.get('conflict')
-        ydk_url = link['url'].rstrip('/') + '/build-ydk' + ('?inferred=1' if include_inferred else '') if link.get('url') else ''
-        if not inferred.get('cards'):
-            ydk_note = ''
-        elif include_inferred:
-            ydk_note = '（含推测 Side）'
-        else:
-            ydk_note = '（推测 Side 有冲突，未并入）'
-        ydk_line = (f"YDK：{ydk_url}{ydk_note}" if public_ready and ydk_url
-                    else "YDK：公网暂未连接，链接暂不可用（构筑图仍见下）")
+        ydk_line = self._deck_ydk_line(link, result.get('inferred_side') or {})
         from .statistics_local_cards import thumb_picture, wait_for_thumbs
         from . import deck_image
         from .deck_sort import load_card_data
@@ -1290,7 +1273,7 @@ class BotService:
                 blob = deck_image.render_cached(result, load, self.data_dir / "cache" / "qq-build-images", stats=image_stats,
                                          card_data=load_card_data(self.data_dir, image_codes))
         except Exception:
-            return f"构筑图生成失败；YDK 可从这里下载：{ydk_url}"
+            return f"构筑图生成失败。\n{ydk_line}"
         image_url = 'base64://' + base64.b64encode(blob).decode('ascii')
         selected = result.get('selected') or {}
         person = result.get('person') or {}
@@ -1313,9 +1296,10 @@ class BotService:
         reply = CardReply(text, image_url)
         # 有缺图时不进 1 小时缓存：否则同一张缺图会被反复返回，直到缓存过期。
         if not image_stats.get('missing'):
-            self._deck_cache[cache_key] = (time.monotonic(), reply)
-            while len(self._deck_cache) > 32:
-                self._deck_cache.pop(next(iter(self._deck_cache)))
+            if link:
+                self._deck_cache[cache_key] = (time.monotonic(), reply)
+                while len(self._deck_cache) > 32:
+                    self._deck_cache.pop(next(iter(self._deck_cache)))
             try:
                 from . import qq_profile_cache
                 payload = dict(built_at=now,
@@ -1326,7 +1310,7 @@ class BotService:
                 pass
         return reply
 
-    def _side_plan_text(self, player: str):
+    def _side_plan_text(self, player: str, *, cache_only=False):
         from . import qq_profile_cache, qq_side_reply
 
         try:
@@ -1338,6 +1322,8 @@ class BotService:
                 return pages[0] if len(pages) == 1 else TextPages(pages)
         except Exception:
             pass
+        if cache_only:
+            return None
         try:
             with closing(sqlite3.connect(self.store.path.resolve().as_uri() + '?mode=ro',
                                          uri=True, timeout=5)) as db:
@@ -1357,7 +1343,7 @@ class BotService:
             pass
         return pages[0] if len(pages) == 1 else TextPages(pages)
 
-    def _game_winrate_text(self, player: str):
+    def _game_winrate_text(self, player: str, *, cache_only=False):
         """对局胜率：主卡/Side×先/后攻小局胜率 + 对饼图Top5卡组的大局胜率。"""
         from .game_winrate import collect, message
         try:
@@ -1368,6 +1354,8 @@ class BotService:
                 return message(cached['payload'], now=self.clock())
         except Exception:
             pass
+        if cache_only:
+            return None
         try:
             payload = collect(self.store.path, self.replay_root, self.clock(), player)
         except ValueError as exc:
@@ -2296,13 +2284,17 @@ class BotService:
             return reply
         return reply
 
-    def _card_snapshot_inputs(self, card_name=None, *, code=None):
+    def _card_snapshot_inputs(self, card_name=None, *, code=None, prepare=False):
         """前百人口快照的读取入口；快照不可用时返回 None，由原路径兜底。"""
         from . import qq_card_cache
         try:
-            return qq_card_cache.inputs_for(self.store.path, self.data_dir, self.clock(),
-                                            card_name, code=code)
+            now = self.clock()
+            meta = qq_card_cache.ensure_snapshot(self.store.path, self.data_dir, now) if prepare else None
+            return qq_card_cache.inputs_for(self.store.path, self.data_dir, now,
+                                            card_name, code=code, _meta=meta)
         except Exception:
+            if prepare:
+                raise ValueError('统计数据暂时不可用，请稍后再试。') from None
             return None
 
     def _record_cache(self, cache, outcome, code=None):
@@ -2318,7 +2310,6 @@ class BotService:
 
     def _card_fast_reply(self, command):
         """锁外快路径：只读快照/胜率档案；未命中返回 None，交给原慢命令队列。"""
-        from . import qq_card_cache
         op = command.get('op')
         name = command.get('name') or ''
         if op == 'card_usage':
@@ -2336,8 +2327,8 @@ class BotService:
             self._record_cache('card_flow', 'hit')
             return self._card_flow_reply(name, load_inputs=lambda value=inputs: value)
         if op == 'card_winrate':
-            payload, code = qq_card_cache.winrate_get(
-                self.store.path, self.data_dir, self.clock(), name)
+            from .card_winrate_query import cached
+            payload, code = cached(self.store.path, self.data_dir, self.clock(), name)
             if payload is None:
                 self._record_cache('card_winrate', 'miss', code=code)
                 return None
@@ -2367,8 +2358,7 @@ class BotService:
 
         @cache
         def load_inputs():
-            return load_card_inputs(self.store.path, self.data_dir, query_time, code,
-                                    usage=True, flow=True)
+            return self._card_snapshot_inputs(code=code, prepare=True)
 
         sections = [{'text': f"卡片：{card_name(card)}（{int(code):08d}）\n卡片详情、使用量、单卡流向、单卡胜率。"},
                     {'text': '【卡片详情】\n' + str(reply), 'images': reply.image_urls}]
@@ -2396,7 +2386,7 @@ class BotService:
     def _card_flow_reply(self, card_name, *, load_inputs=None):
         from .card_flow import render_flow
         if load_inputs is None:
-            snapshot_inputs = self._card_snapshot_inputs(card_name)
+            snapshot_inputs = self._card_snapshot_inputs(card_name, prepare=True)
             if snapshot_inputs is not None:
                 load_inputs = lambda value=snapshot_inputs: value
         try:
@@ -2423,7 +2413,7 @@ class BotService:
         return CardReply(text, image_urls=image_urls)
 
     def _card_winrate_pages(self, payload):
-        from .card_winrate import messages
+        from .qq_card_winrate_reply import messages
         from .reply_format import BEIJING
         generated = payload.get('generated_at')
         footer = (f"数据时间 {datetime.fromtimestamp(generated, BEIJING):%m-%d %H:%M}"
@@ -2435,37 +2425,18 @@ class BotService:
         return reply
 
     def _card_winrate_reply(self, card_name):
-        from . import qq_card_cache
-        from .card_winrate import collect, shrink
-        payload, code = qq_card_cache.winrate_get(
-            self.store.path, self.data_dir, self.clock(), card_name)
-        if payload is not None:
-            return self._card_winrate_pages(payload)
+        from .card_winrate_query import query
         try:
-            # 现场补算按 20 行算，档案 payload 取前 5 行、payload20 给网页/安卓（结构与 QQ 相同）。
-            if code:
-                payload = collect(self.store.path, self.replay_root, self.clock(),
-                                  code=int(code), limit=20)
-            else:
-                payload = collect(self.store.path, self.replay_root, self.clock(), card_name,
-                                  limit=20)
+            payload = query(self.store.path, self.data_dir, self.replay_root, self.clock(),
+                            card_name, on_publish_failure=self.write_log)
         except ValueError as exc:
             return f"单卡胜率查询失败：{exc}"
-        if code is None:
-            try:
-                code = int(payload.get('card') or 0)
-            except (TypeError, ValueError):
-                code = None
-        display = shrink(payload, 5)
-        if code:
-            qq_card_cache.winrate_put(self.store.path, code, display, self.clock(),
-                                      payload20=payload)
-        return self._card_winrate_pages(display)
+        return self._card_winrate_pages(payload)
 
     def _card_usage_reply(self, card_name, *, load_inputs=None):
         from .card_usage_pie import render
         if load_inputs is None:
-            snapshot_inputs = self._card_snapshot_inputs(card_name)
+            snapshot_inputs = self._card_snapshot_inputs(card_name, prepare=True)
             if snapshot_inputs is not None:
                 load_inputs = lambda value=snapshot_inputs: value
         try:
@@ -2671,6 +2642,44 @@ class BotService:
         finally:
             self._price_ui_lock.release()
 
+    def _profile_fast_reply(self, user_id, text, conversation):
+        command = parse_command(text)
+        op = command.get('op')
+        if op not in ('deck_build', 'game_winrate', 'side_plan'):
+            return None
+        from .private_commands import dispatch
+        handled, reply = dispatch(self, str(user_id), text, conversation)
+        if handled:
+            return reply
+        if not self.authorized(user_id) or self._bind_pending_active(str(user_id)):
+            return None
+        player, error = self._player_or_self(user_id, command.get('player'), '玩家')
+        if error:
+            return error
+        if op == 'deck_build':
+            return self._deck_build_text(str(user_id), player, cache_only=True)
+        if op == 'game_winrate':
+            return self._game_winrate_text(player, cache_only=True)
+        return self._side_plan_text(player, cache_only=True)
+
+    async def _statistics_call(self, function, *args, timeout=None):
+        async def work():
+            async with observed_lock(self._statistics_queue_lock()):
+                return await observed_thread(function, *args)
+        task = asyncio.create_task(work())
+        if not hasattr(self, '_statistics_jobs'):
+            self._statistics_jobs = set()
+        self._statistics_jobs.add(task)
+        def finished(done):
+            self._statistics_jobs.discard(done)
+            if not done.cancelled():
+                error = done.exception()
+                if error is not None:
+                    self.write_log('统计工作结束异常：' + type(error).__name__)
+        task.add_done_callback(finished)
+        protected = asyncio.shield(task)
+        return await protected if timeout is None else await asyncio.wait_for(protected, timeout)
+
     def _statistics_queue_lock(self):
         # Bind only inside a running event loop (also works on Python 3.9).
         if self._statistics_command_lock is None:
@@ -2690,18 +2699,20 @@ class BotService:
     @observe('background_job')
     async def _deck_build_job(self, user_id, text, conversation, receiver, send):
         try:
-            async with observed_lock(self._statistics_queue_lock()):
-                command = parse_command(text)
-                if command.get('op') == 'top100_rank_build' and self.authorized(user_id):
-                    prepared = await observed_thread(self._top100_rank_or_deck_text,
-                        str(user_id), command['rank'], conversation, prepare_only=True)
-                    if isinstance(prepared, int):
-                        await send(receiver, '构筑请求已收到，按顺序生成；完成后把结果发到这里。')
-                        reply = await observed_thread(self._top100_rank_build_text, str(user_id), prepared)
+            reply = await observed_thread(self._profile_fast_reply, user_id, text, conversation)
+            if reply is None:
+                async with observed_lock(self._statistics_queue_lock()):
+                    command = parse_command(text)
+                    if command.get('op') == 'top100_rank_build' and self.authorized(user_id):
+                        prepared = await observed_thread(self._top100_rank_or_deck_text,
+                            str(user_id), command['rank'], conversation, prepare_only=True)
+                        if isinstance(prepared, int):
+                            await send(receiver, '构筑请求已收到，按顺序生成；完成后把结果发到这里。')
+                            reply = await observed_thread(self._top100_rank_build_text, str(user_id), prepared)
+                        else:
+                            reply = prepared
                     else:
-                        reply = prepared
-                else:
-                    reply = await observed_thread(self.handle_text, user_id, text, conversation)
+                        reply = await observed_thread(self.handle_text, user_id, text, conversation)
         except asyncio.TimeoutError:
             reply = "构筑生成超时，请稍后再试。"
         except Exception as exc:
@@ -2724,13 +2735,14 @@ class BotService:
                     fast_reply = await asyncio.to_thread(self._card_fast_reply, command)
                 except Exception as exc:
                     self.write_log(f"卡片快路径失败：{type(exc).__name__}: {exc}")
+            else:
+                fast_reply = await observed_thread(self._profile_fast_reply, user_id, text, conversation)
             if fast_reply is not None:
                 reply = fast_reply
             elif (ranked_count or command.get('op') in ('top100_deck', 'top100_pie', 'top100_hot_cards', 'card_usage', 'card_flow', 'card_winrate',
-                                                'card_profile', 'card_select', 'card_next', 'game_winrate')
+                                                'card_profile', 'card_select', 'card_next', 'game_winrate', 'side_plan')
                     or text.strip().isdigit() or text.strip().casefold() == 'next'):
-                async with observed_lock(self._statistics_queue_lock()):
-                    reply = await observed_thread(self.handle_text, user_id, text, conversation)
+                reply = await self._statistics_call(self.handle_text, user_id, text, conversation)
             else:
                 reply = await asyncio.wait_for(
                     observed_thread(self.handle_text, user_id, text, conversation), timeout=120)
@@ -2806,10 +2818,11 @@ class BotService:
                                     ('胜率', '胜率'), ('换备', '换备'), ('录像', '录像')):
             try:
                 if command_text in ('构筑', '换备', '胜率'):
-                    async with observed_lock(self._statistics_queue_lock()):
-                        reply = await asyncio.wait_for(
-                            observed_thread(self.handle_text, user_id,
-                                              f'{command_text} {player}', conversation), timeout=90)
+                    query_text = f'{command_text} {player}'
+                    reply = await observed_thread(self._profile_fast_reply, user_id, query_text, conversation)
+                    if reply is None:
+                        reply = await self._statistics_call(self.handle_text, user_id, query_text,
+                                                            conversation, timeout=90)
                 elif command_text in ('历史', '当月历史'):
                     history_text = f'{command_text} {player}'
                     reply = await self._history_reply(user_id, history_text, conversation,

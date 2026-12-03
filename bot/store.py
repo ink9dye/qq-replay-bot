@@ -675,25 +675,28 @@ class Store:
         range_start: float,
         deck_replay_ids: Optional[list[int]] = None,
     ) -> None:
+        sql = """
+            INSERT INTO share_links
+                (token, user_id, player, created_at, expires_at, replay_ids_json, range_start, deck_replay_ids_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        params = (
+            token, str(user_id), player, float(created_at), float(expires_at),
+            json.dumps([int(item) for item in replay_ids]), float(range_start),
+            json.dumps([int(item) for item in (replay_ids if deck_replay_ids is None else deck_replay_ids)]),
+        )
         with self._lock:
-            self._db.execute(
-                """
-                INSERT INTO share_links
-                    (token, user_id, player, created_at, expires_at, replay_ids_json, range_start, deck_replay_ids_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    token,
-                    str(user_id),
-                    player,
-                    float(created_at),
-                    float(expires_at),
-                    json.dumps([int(item) for item in replay_ids]),
-                    float(range_start),
-                    json.dumps([int(item) for item in (replay_ids if deck_replay_ids is None else deck_replay_ids)]),
-                ),
-            )
-            self._commit()
+            if getattr(self, '_defer_commit', False):
+                self._db.execute(sql, params)
+                return  # Store.atomic owns the enclosing transaction.
+            timeout = self._db.execute('PRAGMA busy_timeout').fetchone()[0]
+            try:
+                # ShareApp already retries. Bound each wait for the foreground request.
+                self._db.execute(f'PRAGMA busy_timeout={min(timeout, 500)}')
+                with self._db:  # Roll back failed writes before another attempt on this connection.
+                    self._db.execute(sql, params)
+            finally:
+                self._db.execute(f'PRAGMA busy_timeout={timeout}')
 
     def get_link(self, token: str) -> Optional[dict]:
         # 只读连接已是自动提交（见 __init__），每条 SELECT 自己开合事务，

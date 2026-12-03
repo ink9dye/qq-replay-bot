@@ -243,12 +243,7 @@ def collect(database, data_dir, now, card_name=None, *, code=None, load_inputs=N
 def load_hot_card_population(database, data_dir, now):
     """Use the unchanged card snapshot, preserving its existing storage format."""
     from . import qq_card_cache
-    meta = qq_card_cache.load_snapshot(database, now)
-    if meta is None:
-        previous = qq_card_cache.snapshot_meta(database) or {}
-        meta = qq_card_cache.build_snapshot(database, data_dir, now, limit=int(previous.get('limit') or 500))
-        qq_card_cache.write_snapshot(database, meta)
-    return meta
+    return qq_card_cache.ensure_snapshot(database, data_dir, now)
 
 
 def _iter_hot_card_inputs(database, data_dir, now, *, players=None, snapshot=None):
@@ -340,25 +335,30 @@ def hot_card_messages(payloads, *, mode='main', deck=None):
     return pages
 
 
-def _pie(ax, items, title, prop):
-    """items=[(label, value, color)]；小切片不再画外部标签，人数写在标题第二行。"""
+def _pie(draw, items, title, center, fonts):
+    """Same clockwise wedges and percentage threshold, without pyplot."""
+    import math
+    from .top100_pie import _center_text
     shown = [(label, value, color) for label, value, color in items if value]
     if not shown:
         shown = [('无记录', 1, '#D9DEE7')]
-    values = [value for _, value, _ in shown]
-    colors = [color for _, _, color in shown]
-    _wedges, _texts, autotexts = ax.pie(
-        values, labels=None, colors=colors, startangle=90, counterclock=False,
-        autopct=lambda pct: f'{pct:.0f}%' if pct >= 4 else '',
-        pctdistance=0.68,
-        textprops={'fontproperties': prop} if prop is not None else None,
-        wedgeprops={'linewidth': 0.8, 'edgecolor': 'white'})
-    for text in autotexts:
-        text.set_fontsize(9)
-        text.set_color('white')
-        text.set_fontweight('bold')
+    cx, cy = center
+    radius = 196
+    box = (cx-radius, cy-radius, cx+radius, cy+radius)
+    total = sum(value for _, value, _ in shown)
+    angle = -90.0
+    for _label, value, color in shown:
+        sweep = 360.0 * value / total
+        draw.pieslice(box, angle, angle+sweep, fill=color, outline='white', width=2)
+        percent = 100.0 * value / total
+        if percent >= 4:
+            middle = math.radians(angle+sweep/2)
+            _center_text(draw, cx+radius*.68*math.cos(middle),
+                         cy+radius*.68*math.sin(middle), f'{percent:.0f}%', fonts[2], 'white')
+        angle += sweep
+    _center_text(draw, cx, 105, title, fonts[0], '#222222')
     detail = ' · '.join(f'{label} {value}人' for label, value, _ in shown)
-    ax.set_title(f'{title}\n{detail}', fontproperties=prop, fontsize=13, pad=10)
+    _center_text(draw, cx, 142, detail, fonts[1], '#333333')
 
 
 def render(database, data_dir, now, card_name, *, load_inputs=None):
@@ -366,56 +366,40 @@ def render(database, data_dir, now, card_name, *, load_inputs=None):
     with phase('statistics_collect'):
         payload = collect(database, data_dir, now, card_name, load_inputs=load_inputs)
     with phase('image_render'):
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
-        from matplotlib.font_manager import FontProperties
-
-        font_candidates = (
-            Path('C:/Windows/Fonts/msyh.ttc'),
-            Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'),
-            Path('/usr/share/fonts/truetype/wqy/wqy-microhei.ttc'),
-            Path('/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc'),
-        )
-        font_path = next((path for path in font_candidates if path.is_file()), None)
-        prop = FontProperties(fname=str(font_path)) if font_path else None
-        if prop is not None:
-            plt.rcParams['font.family'] = prop.get_name()
-        plt.rcParams['axes.unicode_minus'] = False
+        from PIL import Image, ImageDraw
+        from .top100_pie import _font, _center_text
+        image = Image.new('RGB', (1800, 680), 'white')
+        draw = ImageDraw.Draw(image)
+        fonts = (_font(24), _font(17), _font(22, bold=True))
         palette = ['#AAB5C4', '#4E79A7', '#59A14F', '#E15759', '#B07AA1']
         unknown_color = '#D9DEE7'
         unknown = payload['side_unknown']
-
         def items(dist):
             return [(f'{key}张', dist[key], palette[key]) for key in (0, 1, 2, 3)]
-
-        fig, axes = plt.subplots(1, 3, figsize=(18, 6.4), dpi=100)
         main_items = items(payload['main_dist'])
         if payload['main_unknown']:
-            main_items = main_items + [('未知', payload['main_unknown'], unknown_color)]
-        _pie(axes[0], main_items, '主卡投入（确证首局，人数）', prop)
+            main_items += [('未知', payload['main_unknown'], unknown_color)]
+        _pie(draw, main_items, '主卡投入（确证首局，人数）', (300, 370), fonts)
         if payload['side_available']:
             side_items = items(payload['side_dist'])
             total_items = items(payload['total_dist'])
             if unknown:
-                side_items = side_items + [('未知', unknown, unknown_color)]
+                side_items += [('未知', unknown, unknown_color)]
             if payload['main_unknown']:
-                total_items = total_items + [('未知', payload['main_unknown'], unknown_color)]
-            _pie(axes[1], side_items, '备牌换入（证据，人数）', prop)
-            _pie(axes[2], total_items, '总投入（主卡+换入，人数）', prop)
+                total_items += [('未知', payload['main_unknown'], unknown_color)]
+            _pie(draw, side_items, '备牌换入（证据，人数）', (900, 370), fonts)
+            _pie(draw, total_items, '总投入（主卡+换入，人数）', (1500, 370), fonts)
         else:
-            _pie(axes[1], [('无换备证据', payload['current'], unknown_color)],
-                 '备牌换入（暂无证据）', prop)
-            _pie(axes[2], [('无换备证据', payload['current'], unknown_color)],
-                 '总投入（暂无证据）', prop)
-        fig.suptitle(f"前100使用量 · {payload['name']}（{payload['code']:08d}） · "
-                     f"有效 {payload['current']}/{payload['total_players']} 人（排除 {payload['excluded']} 人）",
-                     fontproperties=prop, fontsize=20, y=0.99)
-        fig.text(0.5, 0.015,
-                 '主卡=确证第 1 局；备牌=所选同场第 2/3 局相对第 1 局的净换入（录像无备牌表：未换入≠没带）；'
-                 f'主卡未知 {payload["main_unknown"]} 人、备牌未知 {unknown} 人；总投入=主卡+换入（下界）。',
-                 ha='center', fontproperties=prop, fontsize=10, color='#8A5A00')
+            _pie(draw, [('无换备证据', payload['current'], unknown_color)],
+                 '备牌换入（暂无证据）', (900, 370), fonts)
+            _pie(draw, [('无换备证据', payload['current'], unknown_color)],
+                 '总投入（暂无证据）', (1500, 370), fonts)
+        title = (f"前100使用量 · {payload['name']}（{payload['code']:08d}） · "
+                 f"有效 {payload['current']}/{payload['total_players']} 人（排除 {payload['excluded']} 人）")
+        _center_text(draw, 900, 35, title, _font(29, bold=True), '#222222')
+        footer = ('主卡=确证第 1 局；备牌=所选同场第 2/3 局相对第 1 局的净换入（录像无备牌表：未换入≠没带）；'
+                  f'主卡未知 {payload["main_unknown"]} 人、备牌未知 {unknown} 人；总投入=主卡+换入（下界）。')
+        _center_text(draw, 900, 632, footer, _font(17), '#8A5A00')
         output = io.BytesIO()
-        fig.savefig(output, format='png', dpi=100, bbox_inches='tight', facecolor='white')
-        plt.close(fig)
+        image.save(output, format='PNG', compress_level=3)
         return output.getvalue(), payload

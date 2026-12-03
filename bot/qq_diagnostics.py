@@ -13,6 +13,7 @@ import time
 import traceback
 import uuid
 from pathlib import Path
+from . import precompute_state
 
 trace_id = contextvars.ContextVar('qq_diagnostic_trace', default=None)
 active_diagnostics = contextvars.ContextVar('qq_active_diagnostics', default=None)
@@ -131,7 +132,7 @@ def observe(name):
                     token = reply_role.set('result') if timing is not None else None
                     outcome = 'ok'
                     try:
-                        with phase(name):
+                        with precompute_state.foreground_activity(enabled=timing is not None), phase(name):
                             return await function(*args, **kwargs)
                     except BaseException as exc:
                         outcome = 'cancelled' if isinstance(exc, asyncio.CancelledError) else 'error'
@@ -160,11 +161,36 @@ class RequestTiming:
     A cancelled task before its coroutine starts has no completion record (unknown).
     """
     def __init__(self, received=None):
+        self._foreground = None
+        self._accepted = False
         self.received = received if received is not None else time.monotonic()
         self.accepted = self.foreground_done = self.background = self.done = False
         self.jobs = self.ok = self.failed = self.attempts = 0
         self.first = self.last = self.result = None
         self.outcome = 'ok'
+
+    @property
+    def accepted(self):
+        return self._accepted
+
+    @accepted.setter
+    def accepted(self, value):
+        if value and not self._accepted:
+            self._foreground = precompute_state.foreground_begin()
+        self._accepted = value
+
+    @property
+    def foreground_done(self):
+        return self._foreground_done
+
+    @foreground_done.setter
+    def foreground_done(self, value):
+        self._foreground_done = value
+        if value:
+            # Each actually running job/worker owns its own handle. A task
+            # cancelled before starting must not pin foreground activity forever.
+            precompute_state.foreground_end(self._foreground)
+            self._foreground = None
 
     def sent(self, success, actual):
         elapsed = round((time.monotonic()-self.received)*1000, 3)
@@ -192,6 +218,8 @@ class RequestTiming:
         if not self.accepted or not self.foreground_done or self.jobs or self.done:
             return
         self.done = True
+        precompute_state.foreground_end(self._foreground)
+        self._foreground = None
         outcome = self.outcome
         if outcome == 'ok':
             outcome = ('send_failure' if self.failed else 'no_result' if
@@ -227,6 +255,6 @@ async def observed_thread(function, /, *args, **kwargs):
         _phase_record('phase_complete', phase='executor_wait', span=uuid.uuid4().hex[:12],
                       parent_span=parent_span.get(), outcome='ok',
                       elapsed_ms=round((time.monotonic() - submitted) * 1000, 3))
-        with phase('worker'):
+        with precompute_state.foreground_activity(), phase('worker'):
             return function(*args, **kwargs)
     return await asyncio.to_thread(run)
