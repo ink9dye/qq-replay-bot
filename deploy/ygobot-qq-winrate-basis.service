@@ -17,3 +17,6 @@ IOSchedulingPriority=7
 MemoryHigh=300M
 MemoryMax=400M
 TimeoutStartSec=600
+
+[Service]
+ExecStartPost=+/usr/bin/systemctl start --no-block ygobot-qq-card-winrate.service

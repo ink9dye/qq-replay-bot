@@ -121,11 +121,14 @@ class QueryRefresh:
                 if item:self._remember(key,item)
             if item:
                 from .statistics_rank_scope import ranked_key, membership_matches
-                if ranked_key(key) and not membership_matches(self.database, json.loads(item['result'][2])):
+                ranked = ranked_key(key)
+                payload = json.loads(item['result'][2])
+                if ranked and not membership_matches(self.database, payload, allow_stale=True):
                     self.items.pop(key, None)
                     item = None
+            rank_current = (not item or not ranked or membership_matches(self.database, payload))
             age=now-item['saved'] if item else MAX_AGE+1
-            if item and 0<=age<=ttl and (candidate or (stamp is not None and item['stamp']==stamp)):
+            if item and rank_current and 0<=age<=ttl and (candidate or (stamp is not None and item['stamp']==stamp)):
                 self.items.move_to_end(key)
                 self._observe('result', item.get('job_id'))
                 return self._present(item,'fresh')
@@ -224,7 +227,7 @@ class QueryRefresh:
                 stamp=version();result=compute();status=result[0]
                 if status == 200:
                     from .statistics_rank_scope import ranked_key, membership_matches
-                    if ranked_key(key) and not membership_matches(self.database, json.loads(result[2])):
+                    if ranked_key(key) and not membership_matches(self.database, json.loads(result[2]), allow_stale=True):
                         from .eligible_snapshot import ResourceBusy
                         raise ResourceBusy('rank_membership_changed')
                 if status==200 and len(result[2])<=MAX_BYTES//2 and isinstance(json.loads(result[2]),dict):

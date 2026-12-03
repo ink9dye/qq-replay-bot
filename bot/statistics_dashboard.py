@@ -17,8 +17,8 @@ def resolve_ranks(db, people, now):
     missing = [p for p in people if not (isinstance(p.get('rank'), int) and p['rank'] > 0)]
     if not missing:
         return
-    from .statistics_rank_cache import load as cache_load, update as cache_update
-    from .statistics_rank_scope import ranks_for
+    from .statistics_rank_cache import load as cache_load
+    from .statistics_rank_scope import ranks_for, persist_ranks
     cached = cache_load(_data_dir(db), now)
     need = []
     for person in missing:
@@ -32,7 +32,7 @@ def resolve_ranks(db, people, now):
         return
     fresh = ranks_for(sorted(set(need)), now)
     if fresh:
-        cache_update(_data_dir(db), fresh, now)
+        persist_ranks(_data_dir(db), fresh)
         for person in missing:
             value = fresh.get(str(person['player']))
             if value and value > 0:

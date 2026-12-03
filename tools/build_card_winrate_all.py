@@ -10,6 +10,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +56,10 @@ def _psi():
 
 
 def guard():
+    from bot import precompute_state
+    reason = precompute_state.background_reason()
+    if reason:
+        return reason
     if PAUSE_FILE.exists():
         return 'batch_pause'
     mem = _mem_mb()
@@ -134,6 +139,16 @@ def build_payload(db, replay_root, now, code, info, selected, facts, opponents, 
     return cw.shrink(payload, 5), payload
 
 
+def card_name(database, code, db):
+    try:
+        return resolve_code(Path(database).resolve().parent, code, db)[1]
+    except KeyError as exc:
+        if exc.args != ('card_not_found',):
+            raise
+        emit('card_name_missing', code=code)
+        return '#%d' % code
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--limit', type=int, default=0)
@@ -148,12 +163,20 @@ def main():
 
     now = time.time()
     started = time.monotonic()
+    reason = None if args.force else guard()
+    if args.max_seconds <= 0 or reason:
+        precompute_state.write(TASK, 'blocked', priority=PRIORITY,
+                               reason=reason or 'max_seconds')
+        return 75
     snap = qq_winrate_basis.load(args.database, now)
+    if snap is None:
+        precompute_state.write(TASK, 'blocked', priority=PRIORITY, reason='basis_unavailable')
+        return 75
     replay_root = str(Path(args.database).parent / 'replays')
-    with sqlite3.connect('file:%s?mode=ro' % args.database, uri=True) as db:
+    with closing(sqlite3.connect('file:%s?mode=ro' % args.database, uri=True)) as db:
         db.row_factory = sqlite3.Row
         from bot.statistics_rank_scope import membership_version
-        rank_version = membership_version(db, now)
+        rank_version = snap['meta']['rank_membership_version']
         if snap is None:
             basis = cw._basis(db, replay_root, now)
             decks = cw._popular_decks(db, replay_root, now)
@@ -198,6 +221,8 @@ def main():
                 emit('batch_wait', reason='max_seconds', done=done, total=len(cards))
                 return 75
             reason = None if args.force else guard()
+            if start and precompute_state.waiting_higher_priority(PRIORITY, task=TASK):
+                reason = 'higher_priority_waiting'
             if membership_version(db) != rank_version:
                 reason = 'rank_membership_changed'
             if reason:
@@ -253,7 +278,7 @@ def main():
                     continue
                 merged = merge_rows(facts_by_card.get(info['canonical_card'], []))
                 facts = merged.get(info['canonical_card'], {})
-                name = resolve_code(Path(args.database).resolve().parent, code, db)[1]
+                name = card_name(args.database, code, db)
                 payload5, payload20 = build_payload(db, replay_root, now, code, info, selected,
                                                     facts, opponents, decks, baselines, name, rank_version)
                 if not args.dry_run:

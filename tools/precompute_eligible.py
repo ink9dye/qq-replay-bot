@@ -384,7 +384,7 @@ def main():
             '?' if available_mb() is None else '%.0f' % available_mb()))
         try:
             state = eligible_snapshot.publish(data_dir / 'bot.sqlite3', payload, name=snapshot_name)
-        except (OSError, sqlite3.Error) as exc:
+        except (OSError, sqlite3.Error, ValueError) as exc:
             log(log_path, 'publish_failed %s: %s' % (type(exc).__name__, str(exc)[:120]))
             print('publish_failed')
             return 75

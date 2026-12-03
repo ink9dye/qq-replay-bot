@@ -27,7 +27,7 @@ def cache_path(data_dir, player: str) -> Path:
     return cache_root(data_dir) / "build" / (digest + ".json")
 
 
-def read_precomputed(data_dir, player: str, latest_replay_at: float = 0):
+def read_precomputed(data_dir, player: str, latest_replay_at: float = 0, *, allow_stale=False):
     """返回缓存 payload；不可用/过期/有更新录像时返回 MISS。"""
     if not data_dir:
         return MISS
@@ -49,7 +49,7 @@ def read_precomputed(data_dir, player: str, latest_replay_at: float = 0):
         return MISS
     if expires <= time.time():
         return MISS
-    if cached_latest < float(latest_replay_at or 0):
+    if not allow_stale and cached_latest < float(latest_replay_at or 0):
         return MISS
     return doc["payload"]
 
@@ -108,8 +108,8 @@ def latest_replay_at(db, player):
     return float(row[0] or 0)
 
 
-def read_build(db, data_dir, player, latest, now, *, allow_negative=False):
-    payload = read_precomputed(data_dir, player, latest)
+def read_build(db, data_dir, player, latest, now, *, allow_negative=False, allow_stale=False):
+    payload = read_precomputed(data_dir, player, latest, allow_stale=allow_stale)
     if payload is None and allow_negative:
         return None
     if not isinstance(payload, dict):
@@ -121,12 +121,12 @@ def read_build(db, data_dir, player, latest, now, *, allow_negative=False):
     # explicitly excluded source eligible.
     eligible = db.execute(
         "SELECT 1 FROM stat_views v JOIN stat_games g ON g.digest=v.digest "
-        "JOIN stat_current_top100 m ON m.player=v.player "
         "WHERE v.digest=? AND v.player=? AND g.expires_at>? "
+        "AND (? OR EXISTS (SELECT 1 FROM stat_current_top100 m WHERE m.player=v.player)) "
         "AND NOT EXISTS (SELECT 1 FROM stat_exclusions e "
         "WHERE e.digest=v.digest AND (e.player='' OR e.player=v.player) "
         "AND e.scope='default')",
-        (source['digest'], player.strip(), float(now)),
+        (source['digest'], player.strip(), float(now), bool(allow_stale)),
     ).fetchone()
     return payload if eligible is not None else MISS
 

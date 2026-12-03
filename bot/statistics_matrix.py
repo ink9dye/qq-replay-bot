@@ -135,7 +135,8 @@ def query(db,replay_root,now,rows=(),columns=(),first_player=None,internal_only=
     order=lambda label:(label is None,-usage.get(label,0),label or '')
     usage_rows=[dict(deck_type=label,players=count) for label,count in
                 sorted(usage.items(),key=lambda item:(-item[1],item[0]))]
-    return dict(generated_at=now,roster={k:v for k,v in basis['roster'].items() if k!='members'},
+    data_at = min(float(now), float((basis.get('snapshot') or {}).get('built_at', now)))
+    return dict(generated_at=data_at,roster={k:v for k,v in basis['roster'].items() if k!='members'},
         unit='row_player_small_game_perspective_against_column_deck',draws_in_denominator=False,
         rows=sorted({c['row'] for c in cells},key=order),columns=sorted({c['column'] for c in cells},key=order),cells=cells,
         deck_usage=usage_rows,usage_basis='current_top100_latest_valid_build_distinct_player',

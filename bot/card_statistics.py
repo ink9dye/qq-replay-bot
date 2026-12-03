@@ -119,6 +119,16 @@ def _opponent_rows(db, digests, *, views=()):
     return _report_opponents(db, selected, None, Filters())
 
 
+def matchup_limit_notes(qualified, shown, limit, min_games, fallback_games):
+    if not shown or qualified >= limit:
+        return []
+    notes = ['达到 %d 局的对手卡组只有 %d 个；其余用 %d–%d 局补足并标注“样本少”。'
+             % (min_games, qualified, fallback_games, min_games - 1)]
+    if shown < limit:
+        notes.append('符合条件的对手卡组不足 %d 个，本表只显示 %d 个。' % (limit, shown))
+    return notes
+
+
 def matchups(db, selected, facts, partition='main', limit=MATCHUP_LIMIT,
              min_games=MATCHUP_MIN_GAMES, fallback_games=MATCHUP_FALLBACK_GAMES,
              opponents=None, prefiltered_population=False):
@@ -203,11 +213,8 @@ def matchups(db, selected, facts, partition='main', limit=MATCHUP_LIMIT,
         notes.append('双方前%d中没有“使用该卡且胜负明确”的小局。' % (200 if prefiltered_population else 100))
     elif not chosen:
         notes.append('没有达到 %d 局门槛的对手卡组。' % fallback_games)
-    elif len(qualified) < limit:
-        notes.append('达到 %d 局的对手卡组只有 %d 个；其余用 %d–%d 局补足并标注“样本少”。'
-                     % (min_games, len(qualified), fallback_games, min_games - 1))
-        if len(chosen) < limit:
-            notes.append('符合条件的对手卡组不足 %d 个，本表只显示 %d 个。' % (limit, len(chosen)))
+    else:
+        notes.extend(matchup_limit_notes(len(qualified), len(chosen), limit, min_games, fallback_games))
     if unknown_deck:
         notes.append('另有 %d 局对手卡组未识别，未计入分卡组。' % unknown_deck)
     if outside_scope:

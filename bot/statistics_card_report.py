@@ -771,7 +771,7 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
         notes.append('共 %d 行达到门槛，只显示前 %d 行。' % (eligible, len(shown)))
     return dict(
         version=2,
-        generated_at=now,
+        generated_at=min(float(now), float(snapshot.get('built_at', now))),
         unit='player_small_game_perspective',
         filters=dict(deck=list(filters.deck_types) if filters else [],
                      opponent=list(filters.opponent_types) if filters else [],

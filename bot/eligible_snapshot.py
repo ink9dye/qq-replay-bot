@@ -202,6 +202,11 @@ def publish(database, payload, name=FILE_NAME):
     finally:
         conn.close()
     os.chmod(tmp, 0o600)
+    if '200' in meta.get('scope', ()):
+        from .statistics_rank_scope import membership_matches
+        if not membership_matches(database, meta, allow_stale=True):
+            tmp.unlink(missing_ok=True)
+            raise ValueError('rank_membership_changed_before_publish')
     # POSIX 下 rename 可以直接覆盖被打开的文件；Windows 上会短暂占用，重试两次即可。
     for attempt in (0, 1, 2):
         try:
@@ -243,7 +248,7 @@ def _anchors(db, now):
                 rank_membership_version=membership_version(db, now))
 
 
-def _drift(meta, anchors, catalog):
+def _drift(meta, anchors, catalog, *, allow_stale=False):
     """返回跨修订复用的依据；不能复用返回 None。
 
     只放行“新增对局带来的一切变化”，其余口径变化一律回原路径。
@@ -261,9 +266,9 @@ def _drift(meta, anchors, catalog):
         return None                                  # 已有构筑被改名/清空
     if anchors['exclusions'] != meta.get('exclusions'):
         return None                                  # 删档/排除判定变化
-    if tuple(meta.get('roster_members') or ()) != anchors['roster_members']:
+    if not allow_stale and tuple(meta.get('roster_members') or ()) != anchors['roster_members']:
         return None                                  # 前 100 成员变化
-    if '200' in meta.get('scope', ()) and meta.get('rank_membership_version') != anchors['rank_membership_version']:
+    if not allow_stale and '200' in meta.get('scope', ()) and meta.get('rank_membership_version') != anchors['rank_membership_version']:
         return None
     if catalog is None:
         return None
@@ -282,7 +287,8 @@ def _quality_enabled(database=None):
         return False
 
 
-def _load_from(db, now, filters, catalog=None, name=FILE_NAME, *, metadata_only=False):
+def _load_from(db, now, filters, catalog=None, name=FILE_NAME, *, metadata_only=False,
+               allow_stale=False):
     """返回快照内容或 None；任何不兼容都当作未命中，绝不混用两个口径。"""
     from .statistics_rank_scope import current
     from .web_perf_metrics import add_metric
@@ -346,11 +352,24 @@ def _load_from(db, now, filters, catalog=None, name=FILE_NAME, *, metadata_only=
             return reject('quality')
         anchors = _anchors(db, now)
         roster = anchors['roster']
-        if bool(roster.get('available')) != bool(meta.get('roster_available')):
+        if not allow_stale and bool(roster.get('available')) != bool(meta.get('roster_available')):
             return reject('availability')
-        drift = _drift(meta, anchors, catalog)
+        drift = _drift(meta, anchors, catalog, allow_stale=allow_stale)
         if drift is None:
             return reject('drift')
+        if allow_stale:
+            from .statistics_rank_scope import membership_matches
+            if '200' in built_scope and not membership_matches(database, meta, now, allow_stale=True):
+                return reject('membership')
+            names = meta.get('roster_members')
+            if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                return reject('roster')
+            # Derive narrower scopes from this snapshot's members, never today's list.
+            if (tuple(names) != anchors['roster_members'] or
+                    bool(roster.get('available')) != bool(meta.get('roster_available'))):
+                roster = dict(roster, members=[dict(player=n, rank=None, points=None) for n in names],
+                              version=None, updated_at=meta.get('roster_updated_at'),
+                              available=bool(meta.get('roster_available')), stale=True)
         if metadata_only:
             return meta
         rows = _blob(conn, 'rows')
@@ -403,35 +422,37 @@ def _load_from(db, now, filters, catalog=None, name=FILE_NAME, *, metadata_only=
         diagnostics = {'after_game_no_filter_views': len(kept)}
     return dict(rows=kept, meta=meta, roster=roster, opponents=opponents, card_sets=card_sets,
                 diagnostics=diagnostics if isinstance(diagnostics, dict) else {},
-                stale=age > FRESH_AGE, age=age, built_at=float(built),
+                stale=(age > FRESH_AGE or tuple(meta.get('roster_members') or ()) != anchors['roster_members']
+                       or meta.get('rank_membership_version') != anchors['rank_membership_version']),
+                age=age, built_at=float(built),
                 derived=derived_internal or derived_rank, drift=drift)
 
 
-def _load(db, now, filters, catalog=None):
+def _load(db, now, filters, catalog=None, *, allow_stale=False):
     """内战请求先读 200 专用快照；不兼容再回退到 100:all 快照（派生逻辑不变）。"""
     from .statistics_rank_scope import current
     scope = current()
     if (scope is not None and scope['own'] in ('100', '200')
             and scope['opponent'] in ('100', '200')
             and not bool(getattr(filters, 'internal_only', False))):
-        result = _load_from(db, now, filters, catalog, RANK200_FILE_NAME)
+        result = _load_from(db, now, filters, catalog, RANK200_FILE_NAME, allow_stale=allow_stale)
         if result is not None:
             return result
     if bool(getattr(filters, 'internal_only', False)):
-        result = _load_from(db, now, filters, catalog, CIVIL_FILE_NAME)
+        result = _load_from(db, now, filters, catalog, CIVIL_FILE_NAME, allow_stale=allow_stale)
         if result is not None:
             return result
-    return _load_from(db, now, filters, catalog, FILE_NAME)
+    return _load_from(db, now, filters, catalog, FILE_NAME, allow_stale=allow_stale)
 
 
-def report_basis(db, replay_root, now, filters, catalog):
+def report_basis(db, replay_root, now, filters, catalog, *, allow_stale=True):
     """报表/额外卡统计的共用入口：命中返回与 eligible_views 同构的 basis，否则 None。
 
     未命中一律回原路径，不返回半份结果，也不在请求里触发全量重算。
     命中的旧快照（超过 FRESH_AGE 但在 MAX_AGE 内）带 `snapshot` 元信息，
     调用方据此在结果里标注数据时间。
     """
-    loaded = _load(db, now, filters, catalog)
+    loaded = _load(db, now, filters, catalog, allow_stale=allow_stale)
     if loaded is None:
         return None
     from .statistics_rank_scope import current
@@ -501,13 +522,13 @@ def build(db, replay_root, now, scope=DEFAULT_SCOPE, internal_only=False):
     from .top100 import eligible_views
 
     started = time.monotonic()
-    rank_version = membership_version(db, now)
     with population_scope(scope[0], scope[1]) as ranks:
         from .card_series import reference, annotate
         catalog = reference(db)
         basis = eligible_views(db, replay_root, now, internal_only, 'default', catalog,
                                annotate_series=False, with_diagnostics=False, reuse_context=True)
         rows = basis['views']
+        rank_version = ranks.get('rank_membership_version') or membership_version(db, now)
         # Resolve eligibility first, then annotate only retained builds. Match
         # inheritance can change classification_source, so series annotation
         # must still receive the observed build's original source and status.
@@ -530,14 +551,12 @@ def build(db, replay_root, now, scope=DEFAULT_SCOPE, internal_only=False):
         inherit_first_game_types(db, rows, context=basis['identity'])
     roster, revision = _live_state(db, now)
     anchors = _anchors(db, now)
-    if '200' in scope and rank_version != anchors['rank_membership_version']:
-        raise ValueError('rank_membership_changed_during_build')
     diagnostics = dict(basis.get('diagnostics') or {})
     opponents = _opponents(db, rows, catalog)
     card_sets = _card_sets(db, rows) if scope == ('200', '200') and not internal_only else None
     meta = dict(built_at=float(now), scope=[scope[0], scope[1]],
                 internal_only=bool(internal_only), revision=revision,
-                rank_membership_version=anchors['rank_membership_version'],
+                rank_membership_version=rank_version,
                 builds_rowid=anchors['builds_rowid'], exclusions=anchors['exclusions'],
                 roster_members=list(anchors['roster_members']),
                 catalog_revision=catalog.get('revision'), catalog_status=catalog.get('status'),

@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 import time
+import threading
 from contextlib import closing
 from pathlib import Path
 
@@ -22,6 +23,7 @@ SNAPSHOT_FRESH_AGE = 3600.0
 WINRATE_MAX_AGE = 24 * 3600.0
 
 _LOADED = {'path': None, 'stamp': None, 'meta': None}
+_BUILD_LOCK = threading.Lock()
 
 
 def _cache_dir(database):
@@ -40,9 +42,12 @@ def _atomic_gzip(path, payload):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name('%s.%d.%d.tmp' % (path.name, os.getpid(), time.time_ns()))
-    with gzip.open(tmp, 'wt', encoding='utf-8', compresslevel=6) as handle:
-        json.dump(payload, handle, ensure_ascii=False, separators=(',', ':'))
-    os.replace(tmp, path)
+    try:
+        with gzip.open(tmp, 'wt', encoding='utf-8', compresslevel=6) as handle:
+            json.dump(payload, handle, ensure_ascii=False, separators=(',', ':'))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _read_gzip(path):
@@ -64,8 +69,8 @@ def current_roster_members(database):
         return ()
 
 
-def load_snapshot(database, now):
-    """返回可用快照；名册成员变化、过期或损坏时返回 None。"""
+def load_snapshot(database, now, *, allow_stale=False):
+    """读取保留原成员的快照；后台默认仍核验当前成员。"""
     path = snapshot_path(database)
     if not path.is_file():
         return None
@@ -90,6 +95,8 @@ def load_snapshot(database, now):
     age = float(now) - float(built)
     if not 0 <= age <= SNAPSHOT_MAX_AGE:
         return None
+    if allow_stale:
+        return meta if meta.get('roster_members') else None
     try:
         with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro',
                                      uri=True, timeout=5)) as db:
@@ -239,18 +246,56 @@ def build_snapshot(database, data_dir, now, *, limit=50):
 
 
 def write_snapshot(database, meta):
+    if tuple(meta.get('roster_members') or ()) != current_roster_members(database):
+        raise ValueError('roster_changed_during_build')
     path = snapshot_path(database)
     _atomic_gzip(path, meta)
     return path
 
 
-def inputs_for(database, data_dir, now, card_name=None, *, code=None):
+def ensure_snapshot(database, data_dir, now):
+    """Fill the original shared snapshot once; never bypass the batch/resource guard."""
+    meta = load_snapshot(database, now)
+    if meta is not None:
+        return meta
+    with _BUILD_LOCK:
+        now = max(float(now), time.time())
+        meta = load_snapshot(database, now)
+        if meta is not None:
+            return meta
+        from .eligible_snapshot import resource_state
+        if resource_state('request'):
+            raise ValueError('统计数据暂时忙碌，请稍后再试。')
+        lock_path = _cache_dir(database) / 'batch.lock'
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open('a+') as handle:
+            try:
+                import fcntl
+            except ImportError:
+                fcntl = None  # Non-Linux local fixtures; production always uses flock.
+            if fcntl is not None:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise ValueError('统计数据正在后台更新，请稍后再试。') from None
+            # A different process may have published before this slot was acquired.
+            now = max(float(now), time.time())
+            meta = load_snapshot(database, now)
+            if meta is not None:
+                return meta
+            previous = snapshot_meta(database) or {}
+            meta = build_snapshot(database, data_dir, now, limit=int(previous.get('limit') or 500))
+            write_snapshot(database, meta)
+            return meta
+
+
+def inputs_for(database, data_dir, now, card_name=None, *, code=None, _meta=None):
     """返回 collect/collect_flow 可直接使用的 inputs；快照不可用返回 None。
 
     卡名/别名直接查快照里的映射，不再走 resolve_card 的 stat_build_cards 扫描，
     因此任意常见卡都是毫秒级；不在快照里的卡按 0 处理。
     """
-    meta = load_snapshot(database, now)
+    meta = _meta if _meta is not None else load_snapshot(database, now, allow_stale=True)
     if meta is None:
         return None
     from .card_usage_pie import normalize, resolve_card
@@ -291,7 +336,7 @@ def _load_winrate(path):
 
 
 def winrate_get(database, data_dir, now, card_name=None, *, code=None, limit=None,
-                payload_key='payload', _item=None):
+                payload_key='payload', _item=None, allow_stale=False):
     """返回 (payload, code)；未命中/过期/损坏返回 (None, code)。
 
     QQ 与网页/查询 API 共用这一份读取：同一个 schema 闸门、同一个 `shrink` 裁剪；
@@ -333,28 +378,67 @@ def winrate_get(database, data_dir, now, card_name=None, *, code=None, limit=Non
         else:
             return None, int(code)
     from .statistics_rank_scope import membership_matches
-    if not membership_matches(database, payload, now):
+    if not membership_matches(database, payload, now, allow_stale=allow_stale):
         return None, int(code)
     if limit is not None:
-        from .card_winrate import shrink
+        from .card_winrate import MATCHUP_LIMIT, shrink
+        if limit > MATCHUP_LIMIT:
+            # Earlier profiles may contain only the short, five-row projection.
+            fallback = MATCHUP_LIMIT if payload is item.get('payload') else 20
+            matchups = payload.get('matchups')
+            if not isinstance(matchups, dict):
+                return None, int(code)
+            capacity = matchups.get('limit', fallback)
+            if type(capacity) is not int or capacity < limit:
+                return None, int(code)
         payload = shrink(payload, limit)
     return payload, int(code)
 
 
-def winrate_put(database, code, payload, now, payload20=None):
+def winrate_put(database, code, payload, now, payload20=None, *, allow_stale=False):
     """写入胜率档案；payload 不能 JSON 序列化时静默跳过。"""
     from .statistics_rank_scope import membership_matches
-    if not membership_matches(database, payload, now):
+    if not membership_matches(database, payload, now, allow_stale=allow_stale):
+        _write_result(code, 'rejected', 'rank_membership')
         return False
-    if payload20 is not None and not membership_matches(database, payload20, now):
+    if payload20 is not None and (not membership_matches(
+            database, payload20, now, allow_stale=allow_stale) or
+            payload20.get('rank_membership_version') != payload.get('rank_membership_version')):
+        _write_result(code, 'rejected', 'rank_membership')
         return False
-    item = dict(version=VERSION, built_at=float(now), code=int(code), payload=payload)
+    generated = payload.get('generated_at')
+    built = min(float(now), float(generated)) if isinstance(generated, (int, float)) else float(now)
+    item = dict(version=VERSION, built_at=built, code=int(code), payload=payload)
     from .statistics_quality import enabled
     item['quality_enabled'] = enabled(database)
     if payload20 is not None:
         item['payload20'] = payload20
+    from .file_lock import bounded_file_lock
+    path = winrate_path(database, code)
     try:
-        _atomic_gzip(winrate_path(database, code), item)
-    except (OSError, TypeError, ValueError):
+        with bounded_file_lock(path.parent / '.publish.lock'):
+            previous = _load_winrate(path)
+            previous_at = (previous or {}).get('built_at')
+            if (isinstance(previous_at, (int, float))
+                    and built < previous_at <= max(now, time.time())):
+                # Another process may have finished after this request's start time.
+                usable, _ = winrate_get(database, Path(database).parent, max(now, previous_at), code=code,
+                                        limit=20, payload_key='payload20', _item=previous,
+                                        allow_stale=allow_stale)
+                if usable is not None:
+                    _write_result(code, 'ok', 'kept_newer')
+                    return True
+            _atomic_gzip(path, item)
+    except (OSError, TypeError, ValueError) as exc:
+        _write_result(code, 'error', type(exc).__name__)
         return False
+    _write_result(code, 'ok', 'published')
     return True
+
+
+def _write_result(code, outcome, reason):
+    from .qq_diagnostics import active_diagnostics
+    diagnostics = active_diagnostics.get()
+    if diagnostics is not None:
+        diagnostics.record('cache_write', cache='card_winrate', code=int(code),
+                           outcome=outcome, reason=reason)

@@ -56,6 +56,10 @@ def load_average():
 
 
 def guard(force=False):
+    from bot import precompute_state
+    reason = precompute_state.background_reason()
+    if reason:
+        return reason
     if force:
         return None
     if PAUSE_FILE.exists():
@@ -96,7 +100,10 @@ def snapshot(args, database, data_dir):
         return 1
     precompute_state.write('qq-card-snapshot', 'running', priority='P0')
     started = time.monotonic()
+    from bot.statistics_quality import enabled
+    quality = enabled(database)
     meta = qq_card_cache.build_snapshot(database, data_dir, time.time(), limit=args.limit)
+    meta['quality_enabled'] = quality
     if args.output:
         target = Path(args.output)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -158,9 +165,71 @@ def _fresh_archive(qq_card_cache, database, code, now):
     return True
 
 
+def publish_card_projection(database, data_dir, meta, code, now):
+    """Publish both top-100 segments from one sealed snapshot, under the batch's slot."""
+    from bot import card_flow, card_usage_pie, qq_card_cache
+    from bot.query_card_profile import projection_path, projection_header_reason
+    from bot.query_evidence import valid_segment_data_11
+
+    built = meta.get('built_at')
+    if (type(built) not in (float, int) or not 0 <= now - built <= qq_card_cache.SNAPSHOT_MAX_AGE
+            or meta.get('version') != qq_card_cache.VERSION):
+        return
+    members = meta['roster_members']
+    if (len(set(members)) != 100 or sorted(p['player'] for p in meta['people']) != sorted(members)
+            or sorted(p['rank'] for p in meta['people']) != list(range(1, 101))
+            or not all(isinstance(meta[k], dict) for k in ('canonical_map', 'latest', 'copies'))
+            or not all(isinstance(meta['sessions'][k], dict) for k in ('usage', 'flow'))):
+        raise ValueError('incompatible population')
+    canonical = int(meta['canonical_map'].get(str(code), code))
+    if str(canonical) not in meta['code_names']:
+        from bot.statistics_card_names import public_index
+        if str(canonical) not in public_index(data_dir):
+            return  # An arbitrary number cannot establish a known zero.
+    path = projection_path(database, canonical)
+    import zlib
+    try:
+        old = qq_card_cache._load_winrate(path)
+    except zlib.error:
+        old = None
+    if (isinstance(old, dict) and projection_header_reason(old, canonical, database, now) is None
+            and old['built_at'] >= built and all(valid_segment_data_11(k, old.get(k)) for k in ('usage', 'flow'))):
+        return
+    inputs = qq_card_cache.inputs_for(database, data_dir, now, code=canonical, _meta=meta)
+    usage = card_usage_pie.collect(database, data_dir, now, load_inputs=lambda: inputs)
+    flow = card_flow.collect_flow(database, data_dir, now, load_inputs=lambda: inputs)
+    # Only publish aggregate fields. Preserve the established denominators and order.
+    usage = {k: usage[k] for k in ('current', 'total_players', 'excluded', 'main_total',
+                                   'side_total', 'total_total', 'main_dist', 'side_dist', 'total_dist')}
+    for name in ('main_dist', 'side_dist', 'total_dist'):
+        usage[name] = {str(copies): count for copies, count in usage[name].items()}
+    flow = {k: flow[k] for k in ('current', 'total_players', 'main_used', 'side_used',
+                                 'total_used', 'items')}
+    flow['items_total'] = len(flow['items'])
+    for group in flow['items']:
+        for key in ('main', 'side', 'total'):
+            if not group[key]['known']:
+                group[key]['rate'] = None
+    # The legacy source does not always record its quality setting or roster version.
+    version = meta.get('roster_version')
+    packed = dict(version=1, snapshot_version=meta['version'], built_at=built, scope=[1, 100],
+                  code=canonical, rank_membership_version=str(version) if version is not None else None,
+                  quality_enabled=meta.get('quality_enabled'), usage=usage, flow=flow,
+                  as_of=meta.get('as_of'), stale=meta.get('stale'))
+    reason = projection_header_reason(packed, canonical, database, now)
+    if reason or not all(valid_segment_data_11(k, packed[k]) for k in ('usage', 'flow')):
+        raise ValueError(reason or 'format_incompatible')
+    qq_card_cache._atomic_gzip(path, packed)
+
+
 def winrate(args, database, data_dir):
     from bot import card_winrate, precompute_state, qq_card_cache
     import copy as _copy
+    from bot import qq_winrate_basis
+    if qq_winrate_basis.load(database, time.time(), metadata_only=True) is None:
+        precompute_state.write('qq-card-winrate', 'blocked', priority='P1', reason='basis_unavailable')
+        emit('winrate_wait', reason='basis_unavailable')
+        return 75
     meta = qq_card_cache.snapshot_meta(database)
     if not meta or not meta.get('top_codes'):
         emit('winrate_skip', reason='snapshot_missing')
@@ -190,6 +259,10 @@ def winrate(args, database, data_dir):
             emit('winrate_wait', reason=reason, done=done, failed=failed)
             return 75
         now = time.time()
+        try:
+            publish_card_projection(database, data_dir, meta, code, now)
+        except (OSError, ValueError, TypeError, KeyError, EOFError, sqlite3.Error) as exc:
+            emit('projection_error', code=code, error=type(exc).__name__)
         # 档案含 payload20（安卓 limit=20 用）且未过期即跳过；缺 payload20 时补算。
         if not args.force and _fresh_archive(qq_card_cache, database, code, now):
             skipped += 1
@@ -245,7 +318,8 @@ def main():
         return 2
     rc = 0
     if args.snapshot:
-        rc |= snapshot(args, database, data_dir)
+        snapshot_rc = snapshot(args, database, data_dir)
+        rc |= snapshot_rc
     if args.winrate:
         rc |= winrate(args, database, data_dir)
     return rc

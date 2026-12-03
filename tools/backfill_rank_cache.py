@@ -18,6 +18,10 @@ if str(ROOT) not in sys.path:
 
 
 def guard(minimum=250):
+    from bot import precompute_state
+    reason = precompute_state.background_reason()
+    if reason:
+        return reason
     if Path('/run/ygobot-batch-pause').exists():
         return 'batch_pause'
     try:
@@ -58,18 +62,22 @@ def run_batch(data_dir, todo, fetch, *, max_seconds=120, limit=100, workers=2,
             if reason or clock()-started >= max_seconds:
                 reason = reason or 'max_seconds'
                 break
-            jobs = {pool.submit(fetch, name): name for name in planned[offset:offset+width]}
+            jobs = {}
+            for name in planned[offset:offset+width]:
+                checked = time.time()
+                jobs[pool.submit(fetch, name)] = (name, checked)
             values = {}
-            for future, name in jobs.items():
+            for future, (name, checked) in jobs.items():
                 attempted += 1
                 try:
                     rank = future.result()
                     if type(rank) is int and rank >= 0:
-                        values[name] = rank
+                        values[name] = (rank, checked)
                 except Exception:
                     pass
             if values:
-                update(data_dir, values, time.time())
+                for checked in sorted({value[1] for value in values.values()}):
+                    update(data_dir, {name:rank for name,(rank,at) in values.items() if at==checked}, checked)
                 done += len(values)
     remaining = len(todo)-done
     if reason is None and remaining:

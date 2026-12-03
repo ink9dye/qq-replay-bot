@@ -4,7 +4,10 @@ import json
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
+
+from .file_lock import bounded_file_lock
 
 TTL = 14 * 86400
 FUTURE_SKEW = 3600
@@ -14,6 +17,10 @@ _LOCK = threading.Lock()
 
 def cache_path(data_dir):
     return Path(data_dir) / 'statistics-rank-cache.json'
+
+
+def _writer_lock(data_dir):
+    return bounded_file_lock(cache_path(data_dir).with_suffix('.lock'))
 
 
 def load(data_dir, now, ttl=TTL):
@@ -46,12 +53,20 @@ def update(data_dir, values, now):
     if not fresh:
         return
     try:
-        with _LOCK:
-            current = load(data_dir, now)
+        with _LOCK, _writer_lock(data_dir):
+            current = load(data_dir, max(float(now), time.time()))
+            changed = False
             for name, rank in fresh.items():
+                if current.get(name) == (rank, float(now)):
+                    continue
+                if current.get(name, (None, float('-inf')))[1] > float(now):
+                    continue
                 current[name] = (rank, float(now))
+                changed = True
+            if not changed:
+                return
             items = sorted(current.items(), key=lambda item: item[1][1], reverse=True)[:MAX]
-            payload = {'version': 1, 'updated_at': float(now),
+            payload = {'version': 1, 'updated_at': max(v[1] for v in current.values()),
                        'players': {name: {'rank': rank, 'checked_at': checked}
                                    for name, (rank, checked) in items}}
             path = cache_path(data_dir)

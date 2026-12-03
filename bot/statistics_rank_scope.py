@@ -18,7 +18,7 @@ _LOCK=Lock();_CACHE={};_PENDING={};_RETRY={}
 RANK_MAX_AGE = 6 * 3600
 
 
-def membership_version(database, now=None):
+def membership_version(database, now=None, *, ranks=None):
     """One shared eligibility identity; timestamps and within-range moves do not change it."""
     now = time.time() if now is None else float(now)
     if isinstance(database, sqlite3.Connection):
@@ -30,15 +30,19 @@ def membership_version(database, now=None):
         with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
             members = sorted(str(r[0]).strip() for r in db.execute('SELECT player FROM stat_current_top100'))
         data_dir = database.parent
-    ranks = _stored_ranks(data_dir, now, max_age=RANK_MAX_AGE)
+    if ranks is None:
+        ranks = _stored_ranks(data_dir, now, max_age=RANK_MAX_AGE)
     top200 = sorted(set(members) | {name for name, (rank, _) in ranks.items() if 0 < rank <= 200})
     return hashlib.sha256(json.dumps([members, top200], ensure_ascii=False).encode()).hexdigest()
 
 
-def membership_matches(database, payload, now=None):
+def membership_matches(database, payload, now=None, *, allow_stale=False):
+    """Readers may reuse an identified snapshot; refresh/publication stays strict."""
     try:
-        return bool(isinstance(payload, dict) and payload.get('rank_membership_version')
-                    == membership_version(database, now))
+        version = payload.get('rank_membership_version') if isinstance(payload, dict) else None
+        if not isinstance(version, str) or not version:
+            return False
+        return allow_stale or version == membership_version(database, now)
     except (OSError, sqlite3.Error, ValueError, TypeError):
         return False
 
@@ -183,6 +187,15 @@ def ranks_for(players,now,*,max_age=120):
     return result
 
 
+def persist_ranks(data_dir, values):
+    """Persist only original official check times, including explicit rank zero."""
+    with _LOCK:
+        checked = {name: _CACHE[name][1] for name, rank in values.items()
+                   if name in _CACHE and _CACHE[name][0] == rank}
+    for stamp in sorted(set(checked.values())):
+        rank_cache_update(data_dir, {name:values[name] for name, at in checked.items() if at==stamp}, stamp)
+
+
 def filter_rows(db,rows,state,now,*,pairs=None):
     scope=current()
     if scope is None:return rows
@@ -198,7 +211,8 @@ def filter_rows(db,rows,state,now,*,pairs=None):
     data_dir=_data_dir(db)
     # 磁盘缓存的新鲜度按实际时钟算：查询的 now 可能是排队前的旧时刻。
     wall=time.time()
-    stored=_stored_ranks(data_dir,wall,max_age=RANK_MAX_AGE) if candidates else {}
+    stored=(_stored_ranks(data_dir,wall,max_age=RANK_MAX_AGE)
+            if '200' in (scope['own'], scope['opponent']) else {})
     if stored:
         # 已有名次先喂内存缓存，只有真正缺的才排进官方接口队列。
         # 已存在但已过期的条目必须刷新时间戳，否则会被 ranks_for 清掉后整轮变成未知。
@@ -207,16 +221,18 @@ def filter_rows(db,rows,state,now,*,pairs=None):
                 hit=stored.get(name.strip())
                 if hit is None:continue
                 cached=_CACHE.get(name)
-                if cached is None or cached[0] != hit[0] or cached[1] < hit[1]:_CACHE[name]=(hit[0],hit[1])
+                if cached is None or cached[1] < hit[1]:_CACHE[name]=(hit[0],hit[1])
     extra=ranks_for(candidates,now,max_age=RANK_MAX_AGE) if candidates else {}
     if extra and data_dir is not None:
         # 新查到的名次写回磁盘，下一次请求就不必再查。
-        fresh={name:rank for name,rank in extra.items() if rank>=0 and name.strip() not in stored}
-        if fresh:
-            try:rank_cache_update(data_dir,fresh,wall)
-            except (OSError,TypeError):pass
+        try:persist_ranks(data_dir, extra)
+        except (OSError,TypeError):pass
+        # Qualify and stamp the same persisted snapshot. A failed bounded write
+        # must not label memory-only ranks as a published shared population.
+        stored = _stored_ranks(data_dir, wall, max_age=RANK_MAX_AGE)
+        extra = {name:stored[name.strip()][0] for name in candidates if name.strip() in stored}
     scope['unknown'].update(candidates-extra.keys())
-    scope['rank_membership_version'] = membership_version(db, now)
+    scope['rank_membership_version'] = membership_version(db, wall, ranks=stored)
     with _LOCK:scope['pending'].update(candidates&_PENDING.keys())
     def accept(name,choice):
         if choice=='all':return True

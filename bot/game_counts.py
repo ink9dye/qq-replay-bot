@@ -31,11 +31,10 @@ def ranked_counts(db, data_dir, now, midnight, limit, internal, *, snapshot_only
             from .eligible_snapshot import report_basis
             from .card_statistics import Filters
             from .card_series import reference
-            from .statistics_rank_scope import membership_version
-            version = membership_version(db, now)
             basis = report_basis(db, Path(data_dir) / 'replays', now, Filters(), reference(db))
-            if basis is None or version != membership_version(db, now):
-                raise ValueError('eligible snapshot unavailable or membership changed')
+            if basis is None:
+                raise ValueError('eligible snapshot unavailable')
+            version = scope['rank_membership_version']
         else:
             basis = eligible_views(db, Path(data_dir) / 'replays', now,
                                    annotate_series=False, with_diagnostics=False)
@@ -76,7 +75,7 @@ class GameCounter:
                 if not snapshot_only:return hit[1]
                 from .eligible_snapshot import MAX_AGE
                 from .statistics_rank_scope import membership_matches
-                if 0<=now-hit[1]['at']<=MAX_AGE and membership_matches(self.database,hit[1],now):
+                if 0<=now-hit[1]['at']<=MAX_AGE and membership_matches(self.database,hit[1],now,allow_stale=True):
                     return hit[1]
             with closing(sqlite3.connect(self.database.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
                 db.execute('PRAGMA cache_size=-2048')

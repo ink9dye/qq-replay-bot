@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import time
 import marshal
 import os
 import sqlite3
@@ -65,6 +66,10 @@ def publish(database, payload, *, target=None):
     finally:
         conn.close()
     os.chmod(tmp, 0o600)
+    from .statistics_rank_scope import membership_matches
+    if not membership_matches(database, meta, allow_stale=True):
+        tmp.unlink(missing_ok=True)
+        raise ValueError('rank_membership_changed_before_publish')
     for attempt in (0, 1, 2):
         try:
             os.replace(tmp, target)
@@ -92,22 +97,30 @@ def build(database, replay_root, now):
                                  uri=True, timeout=10)) as db:
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
-        rank_version = membership_version(db, now)
-        with population_scope('200', '200'):
-            basis = eligible_views(db, replay_root, float(now), False, 'default',
-                                   annotate_series=False, with_diagnostics=False)
+        with population_scope('200', '200') as scope:
+            from .eligible_snapshot import report_basis
+            from .card_statistics import Filters
+            from .card_series import reference
+            basis = report_basis(db, replay_root, float(now), Filters(), reference(db),
+                                 allow_stale=False)
+            if (basis is not None and
+                    float(now) - float(basis.get('snapshot', {}).get('built_at', 0)) > MAX_AGE):
+                basis = None
+            if basis is None:
+                basis = eligible_views(db, replay_root, float(now), False, 'default',
+                                       annotate_series=False, with_diagnostics=False)
             rows = [dict(row) for row in basis['views']]
+            rank_version = scope.get('rank_membership_version') or membership_version(db, now)
         popular = _popular_decks(db, replay_root, float(now))
         members = _members(db)
         revision = int(db.execute('SELECT revision FROM stat_classification_state '
                                   'WHERE singleton=1').fetchone()[0] or 0)
         builds_rowid = int(db.execute('SELECT COALESCE(MAX(rowid),0) FROM stat_builds').fetchone()[0] or 0)
         exclusions = int(db.execute('SELECT COUNT(*) FROM stat_exclusions').fetchone()[0] or 0)
-        if rank_version != membership_version(db, now):
-            raise ValueError('rank_membership_changed_during_build')
     rows = [row for row in rows if float(row.get('expires_at') or 0) > float(now)]
     from .statistics_quality import enabled
-    meta = dict(built_at=float(now), scope=['200', '200'], check_files=False,
+    data_time = min(float(now), float(basis.get('snapshot', {}).get('built_at', now)))
+    meta = dict(built_at=data_time, scope=['200', '200'], check_files=False,
                 quality_enabled=enabled(database),
                 rank_membership_version=rank_version,
                 members=list(members), revision=revision, builds_rowid=builds_rowid,
@@ -116,7 +129,7 @@ def build(database, replay_root, now):
     return dict(meta=meta, rows=rows, popular=popular)
 
 
-def load(database, now):
+def load(database, now, *, metadata_only=False, allow_stale=False):
     target = path(database)
     try:
         stamp = target.stat().st_mtime_ns
@@ -131,11 +144,9 @@ def load(database, now):
                 meta = _blob(conn, 'meta')
                 if not isinstance(meta, dict):
                     return None
-                rows = _blob(conn, 'rows')
-                popular = _blob(conn, 'popular')
         except (OSError, sqlite3.Error, ValueError, EOFError, zlib.error):
             return None
-        payload = dict(meta=meta, rows=rows, popular=popular)
+        payload = dict(meta=meta)
         _LOADED.update(path=str(target), stamp=stamp, payload=payload)
     meta = payload.get('meta') or {}
     if meta.get('version') != VERSION or meta.get('scope') != ['200', '200']:
@@ -147,10 +158,21 @@ def load(database, now):
     if not isinstance(built, (int, float)) or not 0 <= float(now) - float(built) <= MAX_AGE:
         return None
     from .statistics_rank_scope import membership_matches
-    if not membership_matches(database, meta, now):
+    if not membership_matches(database, meta, now, allow_stale=allow_stale):
         return None
-    # Data age and eligibility are independent: retain build time for display,
-    # but never reuse a basis whose shared membership identity has changed.
+    if metadata_only:
+        return dict(meta=meta) if meta.get('views', 0) else None
+    if 'rows' not in payload:
+        try:
+            with closing(_readonly(target)) as conn:
+                if _blob(conn, 'meta') != meta:
+                    return None
+                rows = _blob(conn, 'rows')
+                popular = _blob(conn, 'popular')
+        except (OSError, sqlite3.Error, ValueError, EOFError, zlib.error):
+            return None
+        payload.update(rows=rows, popular=popular)
+    # Keep the original population identity and data time when serving an older basis.
     rows = [row for row in (payload.get('rows') or [])
             if isinstance(row, dict) and float(row.get('expires_at') or 0) > float(now)]
     if not rows:

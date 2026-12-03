@@ -142,8 +142,8 @@ def _outside_ranks(db, views, names, roster, now):
     if not outside:
         return {}
     from pathlib import Path
-    from .statistics_rank_scope import ranks_for
-    from .statistics_rank_cache import load as cache_load, update as cache_update
+    from .statistics_rank_scope import ranks_for, persist_ranks
+    from .statistics_rank_cache import load as cache_load
     data_dir = Path(db.execute('PRAGMA database_list').fetchone()[2]).parent
     lookup = {name: (views.get(name, {}).get('source_player')
                      or views.get(name, {}).get('player') or name)
@@ -156,9 +156,9 @@ def _outside_ranks(db, views, names, roster, now):
             extra[name] = item[0]
     fresh = ranks_for(sorted(set(lookup.values())), now)
     if fresh:
-        cache_update(data_dir, fresh, now)
+        persist_ranks(data_dir, fresh)
         for name, source in lookup.items():
-            if fresh.get(source):
+            if source in fresh:
                 extra[name] = fresh[source]
     return extra
 

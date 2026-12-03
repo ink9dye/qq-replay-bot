@@ -57,6 +57,10 @@ def load_average():
 
 
 def guard(force=False):
+    from bot import precompute_state
+    reason = precompute_state.background_reason()
+    if reason:
+        return reason
     if force:
         return None
     if PAUSE_FILE.exists():

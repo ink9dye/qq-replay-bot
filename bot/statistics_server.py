@@ -61,6 +61,7 @@ def _log_access(handler,portal,status,kind,metrics=None):
 
 
 def make_handler(portal, share_app=None):
+    from .precompute_state import foreground_activity
     from .share import make_handler as share_handler
     base = share_handler(share_app) if share_app is not None else BaseHTTPRequestHandler
     class Handler(base):
@@ -82,7 +83,7 @@ def make_handler(portal, share_app=None):
                     handle.write(time.strftime('%Y-%m-%dT%H:%M:%S')+'\t'+traceback.format_exc()+'\n')
             except OSError:pass
         def do_GET(self):
-            with request_metrics() as metrics:
+            with foreground_activity(enabled=self.path != '/health'), request_metrics() as metrics:
                 started=time.perf_counter()
                 self._perf_status=500
                 self._perf_kind=''
@@ -133,7 +134,7 @@ def make_handler(portal, share_app=None):
                 _log_access(self,portal,status,kind)
         def log_message(self,*args):pass
         def do_POST(self):
-            with request_metrics() as metrics:
+            with foreground_activity(enabled=self.path != '/health'), request_metrics() as metrics:
                 started=time.perf_counter()
                 self._perf_status=500
                 self._perf_kind=''

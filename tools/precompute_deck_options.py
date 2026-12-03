@@ -54,6 +54,10 @@ def io_pressure():
 
 
 def guard():
+    from bot import precompute_state
+    reason = precompute_state.background_reason()
+    if reason:
+        return reason
     if PAUSE_FILE.exists():
         return 'batch_pause'
     free = available_mb()

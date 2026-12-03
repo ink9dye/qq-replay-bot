@@ -70,7 +70,26 @@ def _load1() -> float:
         return 0.0
 
 
+def _lock_handle(path):
+    inherited = os.environ.get('PRECOMPUTE_LOCK_FD') if path.name == 'batch.lock' else None
+    if inherited is None:
+        return path.open('a')
+    handle = os.fdopen(os.dup(int(inherited)), 'a')
+    try:
+        owned, expected = os.fstat(handle.fileno()), path.stat()
+        if (owned.st_dev, owned.st_ino) != (expected.st_dev, expected.st_ino):
+            raise OSError('inherited batch descriptor does not match batch.lock')
+        return handle
+    except BaseException:
+        handle.close()
+        raise
+
+
 def _guards_tripped() -> str:
+    from bot import precompute_state
+    reason = precompute_state.background_reason()
+    if reason:
+        return reason
     # 2026-11-22: aligned with the other precompute jobs -- pause marker first,
     # and thresholds that this 2 GB box can actually meet (was 400MB/40/2.5,
     # which blocked every run on 11-21 and 11-22 with 0 processed).
@@ -127,6 +146,26 @@ def _stamp(data_dir: Path, player: str) -> float:
         return cache_path(data_dir, player).stat().st_mtime
     except OSError:
         return 0.0
+
+
+def _register_research(config, data_dir, replay_root, remaining, log_path):
+    try:
+        opts = config.get("research_manifest") or {}
+        if opts.get("enabled") is not True:
+            return
+        items = int(opts.get("budget_items", 32))
+        seconds = min(float(opts.get("budget_seconds", 5)), remaining)
+        if items <= 0 or seconds <= 0 or _guards_tripped():
+            return
+        from bot.research_manifest import RESERVE, ResearchManifest
+        catalog = ResearchManifest(ROOT, data_dir=data_dir, replay_dir=replay_root,
+                                   min_free_bytes=int(opts.get("min_free_bytes", RESERVE)),
+                                   max_retained_mutable_bytes=int(opts.get("max_retained_mutable_bytes", 0)),
+                                   resource_guard=_guards_tripped)
+        result = catalog.scan(budget_items=items, budget_seconds=seconds)
+        _log(log_path, f"research_manifest {json.dumps(result)}")
+    except Exception as exc:
+        _log(log_path, f"research_manifest_failed {type(exc).__name__}")
 
 
 def main() -> int:
@@ -190,7 +229,7 @@ def main() -> int:
         for path in (data_dir / "cache" / "batch.lock", data_dir / "query-cache" / "precompute.lock"):
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                lock = locks.enter_context(path.open("a"))
+                lock = locks.enter_context(_lock_handle(path))
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 _log(log_path, f"skip_lock {path.name}")
@@ -239,6 +278,8 @@ def main() -> int:
                 _log(log_path, f"write_failed player={player!r} {type(exc).__name__}")
         removed = cleanup(data_dir, 7)
         _log(log_path, f"done ok={ok} skipped={skipped} failed={failed} removed={removed} processed={processed}")
+        _register_research(config, data_dir, replay_root,
+                           MAX_RUNTIME_SECONDS - (time.monotonic() - started), log_path)
         return 0
 
 

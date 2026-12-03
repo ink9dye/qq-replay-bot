@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import sys
+import subprocess
 import time
 from pathlib import Path
 
@@ -52,6 +53,10 @@ def load_average():
 
 
 def guard(force=False):
+    from bot import precompute_state
+    reason = precompute_state.background_reason()
+    if reason:
+        return reason
     if force:
         return None
     if PAUSE_FILE.exists():
@@ -76,25 +81,68 @@ def emit(event, **fields):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--force', action='store_true')
+    parser.add_argument('--schedule-if-needed', action='store_true')
     parser.add_argument('--output', default=None, help='测试输出路径')
     parser.add_argument('--database', default=str(ROOT / 'data' / 'bot.sqlite3'))
     parser.add_argument('--data-dir', default=str(ROOT / 'data'))
     args = parser.parse_args()
-    reason = guard(args.force)
+    if args.schedule_if_needed:
+        return schedule_if_needed(args.database)
+    return refresh(args.database, force=args.force, output=args.output)
+
+
+def _reports_invalid(database):
+    from tools.precompute_card_report import artifact_age
+    cache = Path(database).parent / 'cache'
+    return any(artifact_age(cache / name) is None for name in
+               ('card-report-200-200-min10.json', 'matrix-200-200.json'))
+
+
+def schedule_if_needed(database):
+    """Advance existing dependencies from root post-steps, never build inline."""
+    from bot import qq_winrate_basis
+    if PAUSE_FILE.exists():
+        return 0
+    from tools.precompute_eligible import snapshot_compatible
+    from bot.eligible_snapshot import RANK200_FILE_NAME
+    now = time.time()
+    if not snapshot_compatible(database, now, ('200', '200'), False, RANK200_FILE_NAME):
+        units = ['ygobot-eligible-civil200.service']
+    else:
+        units = []
+        if qq_winrate_basis.load(database, now, metadata_only=True) is None:
+            units.append('ygobot-qq-winrate-basis.service')
+        if _reports_invalid(database):
+            units.append('ygobot-card-report-precompute.service')
+    if not units:
+        return 0
+    try:
+        subprocess.run(['systemctl', 'start', '--no-block', *units],
+                       check=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as exc:
+        emit('basis_schedule_error', error=type(exc).__name__)
+        return 0  # The original basis timer remains the fallback.
+    emit('basis_scheduled', units=units)
+    return 0
+
+
+def refresh(database, *, force=False, output=None, only_if_needed=False):
+    from bot import qq_winrate_basis
+    if only_if_needed and qq_winrate_basis.load(database, time.time()) is not None:
+        return 0
+    reason = guard(force)
     if reason:
         emit('basis_skip', reason=reason, available_mb=available_mb(),
              psi=round(io_pressure(), 2), load=load_average())
         from bot import precompute_state
         precompute_state.write('qq-winrate-basis', 'blocked', priority='P0', reason=reason)
         return 75
-    from bot import qq_winrate_basis
-    database = args.database
     started = time.monotonic()
     from bot import precompute_state
     precompute_state.write('qq-winrate-basis', 'running', priority='P0')
     try:
         payload = qq_winrate_basis.build(database, Path(database).parent / 'replays', time.time())
-        target = qq_winrate_basis.publish(database, payload, target=args.output)
+        target = qq_winrate_basis.publish(database, payload, target=output)
     except Exception as exc:
         emit('basis_error', error=type(exc).__name__, detail=str(exc)[:120],
              seconds=round(time.monotonic() - started, 2))

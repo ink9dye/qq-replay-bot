@@ -21,3 +21,6 @@ Restart=on-failure
 RestartSec=180s
 RestartSteps=3
 RestartMaxDelaySec=1800s
+
+[Service]
+ExecStopPost=+/usr/bin/python3 /opt/ygobot/tools/precompute_winrate_basis.py --schedule-if-needed

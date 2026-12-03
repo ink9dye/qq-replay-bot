@@ -17,3 +17,6 @@ IOSchedulingPriority=7
 MemoryHigh=350M
 MemoryMax=500M
 TimeoutStartSec=3900
+
+[Service]
+ExecStopPost=+/usr/bin/python3 /opt/ygobot/tools/precompute_winrate_basis.py --schedule-if-needed

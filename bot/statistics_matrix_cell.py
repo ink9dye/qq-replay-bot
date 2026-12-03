@@ -72,7 +72,7 @@ def _read_basis(data_dir, now, row, column, revision, builds_rowid):
         with ZipFile(matrix_path.with_suffix('.cells.zip')) as archive:
             meta = json.loads(archive.read('meta.json'))
             from .statistics_rank_scope import membership_matches
-            if not membership_matches(data_dir / 'bot.sqlite3', meta, now):
+            if not membership_matches(data_dir / 'bot.sqlite3', meta, now, allow_stale=True):
                 return None
             # Same conservative revision allowance as the existing eligibility snapshot.
             if (meta['version'] != VERSION or revision is None
@@ -229,6 +229,10 @@ def query(db, replay_root, now, row, column, first_player=None, internal_only=Fa
                 snapshot = None
         if require_basis and snapshot is None:
             return None
+        if snapshot is not None:
+            rank_version = snapshot[0]['rank_membership_version']
+            if rank_scope() is not None:
+                rank_scope()['rank_membership_version'] = rank_version
         key = _key(VERSION, ranges, rank_version, row, column, first_player, internal_only,
                    str(ratio.normalize()), limit,
                    (snapshot[0]['stamp'],) if snapshot else (None, revision))
