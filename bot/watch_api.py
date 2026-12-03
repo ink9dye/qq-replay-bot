@@ -271,6 +271,7 @@ class WatchApiServer:
                  writes_enabled=False, light_gate=6, heavy_gate=2,
                  light_wait=0.5, heavy_wait=1.5):
         self.jobs = jobs
+        self.on_facts_updated = None
         self.replay_root = Path(replay_root)
         self.token = str(token or "")
         self.token_store = token_store
@@ -347,6 +348,8 @@ class WatchApiServer:
                     status = 'facts_pending'
                     self.log('[远程] 旁证已保存，单局事实待同步')
             self.log(f'[远程] 收到小局证据 {path.relative_to(self.replay_root)}（任务 {job_id}，{status}）')
+            if status == 'facts_updated' and self.on_facts_updated:
+                self.on_facts_updated(capture['players'])
             return dict(path=str(path), digest=hashlib.sha256(body).hexdigest(), evidence_status=status)
         # Repeated replay bytes reuse the canonical path; never detach its sidecar.
         if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == hashlib.sha256(body).hexdigest():
@@ -376,7 +379,9 @@ class WatchApiServer:
             if metadata.is_file():
                 try:
                     capture = live.decode(metadata.read_bytes())
-                    live.register_and_refresh(self, path, job_id, players or [folder], recorded, capture)
+                    status = live.register_and_refresh(self, path, job_id, players or [folder], recorded, capture)
+                    if status == 'facts_updated' and self.on_facts_updated:
+                        self.on_facts_updated(capture['players'])
                 except (OSError, ValueError, sqlite3.Error):
                     self.log('[远程] 已有旁证待核对；录像继续正常入库')
         else:

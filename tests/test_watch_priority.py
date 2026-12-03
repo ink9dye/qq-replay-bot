@@ -1,5 +1,11 @@
+import asyncio
+import json
+import sqlite3
 import sys
+import tempfile
+import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -97,6 +103,122 @@ class WatchPriorityTests(unittest.TestCase):
         duel = self.room('duel', [199, 200])
         self.assertEqual(self.ordered([other, duel], {'other': 1000, 'duel': 1700}, limit=1),
                          ['duel'])
+
+    def test_dispatch_clock_stops_queue_then_offers_only_first_ready_room(self):
+        rooms = [self.room('duel', [1, 2]), self.room('other', [3, 300])]
+        clock = watch.DispatchClock()
+        gate = watch.join_gate_from_config({'join_min_interval_seconds': 20,
+                                            'join_interval_jitter_seconds': 5})
+        with patch.object(watch.random, 'random', return_value=0.8) as draw, patch.object(watch, 'log') as log:
+            clock.dispatched(100, gate)
+            with patch.object(watch.time, 'monotonic', return_value=121):
+                self.assertEqual(list(clock.ready(rooms)), [])
+                self.assertEqual(list(clock.ready(rooms)), [])
+                self.assertEqual(log.call_count, 1)
+            with patch.object(watch.time, 'monotonic', return_value=124):
+                offered = []
+                for room in clock.ready(rooms):
+                    offered.append(room.key)
+                    clock.dispatched(124, gate)
+                self.assertEqual(offered, ['duel'])
+            self.assertEqual(draw.call_count, 2)
+
+    def test_night_and_legacy_defaults_do_not_shorten_deadline(self):
+        gate = watch.join_gate_from_config({'join_min_interval_seconds': watch.SERVICE_JOIN_INTERVAL_FALLBACK})
+        self.assertEqual(gate.min_interval, watch.JOIN_MIN_INTERVAL_DEFAULT)
+        clock = watch.DispatchClock()
+        with patch.object(watch.random, 'random', return_value=0.5) as draw:
+            clock.dispatched(10, gate)
+            gate.min_interval, gate.jitter = watch.NIGHT_MIN_INTERVAL, watch.NIGHT_JITTER
+            clock.protect_interval(gate)
+            night = 10 + watch.NIGHT_MIN_INTERVAL + 0.5 * watch.NIGHT_JITTER
+            self.assertEqual(clock.next_dispatch_at, night)
+            gate.min_interval = 1
+            clock.protect_interval(gate)
+            self.assertEqual(clock.next_dispatch_at, night)
+            draw.assert_called_once()
+
+    def test_gap_tier_window_and_inflight_exclusions(self):
+        regular = self.room('regular', [1, 2])
+        gap = self.room('gap', [67, 2087])
+        gap_duel = self.room('gapduel', [99, 190])
+        rooms = [regular, gap, gap_duel]
+        gaps = {gap.players[0], gap_duel.players[0]}
+        starts = {'regular': 400, 'gap': 1100, 'gapduel': 1400}
+        self.assertEqual(self.ordered(rooms, starts, missing=gaps), ['gapduel', 'gap', 'regular'])
+        starts['gapduel'] += 1
+        self.assertEqual(self.ordered(rooms, starts, missing=gaps), ['gap', 'gapduel', 'regular'])
+        self.assertEqual(self.ordered(rooms, starts, missing=gaps, active={'gap': object()},
+                                      remote_until={'gapduel': 2010}), ['regular'])
+
+    def write_roster(self, root, now, gap):
+        people = [dict(player=gap if i == 67 else f'p{i}', rank=i, observed=i != 67)
+                  for i in range(1, 101)]
+        body = dict(people=people, generated_at=now, current_players=100,
+                    covered_players=99, missing_players=1, roster=dict(available=True, stale=False))
+        path = root / 'cache' / 'roster.json'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(dict(status=200, body=json.dumps(body))), encoding='utf-8')
+        return path, body
+
+    def test_bad_empty_all_missing_or_expired_roster_restores_original_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            coverage = watch.CoverageGaps(root, root / 'replays')
+            gap, duel = self.room('gap', [67, 300]), self.room('duel', [1, 2])
+            now = time.time()
+            path, body = self.write_roster(root, now, gap.players[0])
+            all_missing = [dict(p, observed=False) for p in body['people']]
+            for i, bad in enumerate((None, {}, dict(body, people=[]),
+                                     dict(body, people=all_missing, covered_players=0, missing_players=100),
+                                     dict(body, generated_at=now-1801))):
+                if bad is None:
+                    path.unlink()
+                else:
+                    path.write_text(json.dumps(dict(status=200, body=bad)), encoding='utf-8')
+                coverage.missing = {gap.players[0]}
+                coverage.refresh(200*(i+1), now)
+                self.assertEqual(self.ordered([gap, duel], {}, missing=coverage.missing), ['duel', 'gap'])
+
+    def test_only_committed_valid_first_game_retires_gap_despite_older_snapshot(self):
+        from bot.store import Store
+        from bot import statistics_quality
+        gap = self.room('gap', [67, 2087])
+        duel = self.room('duel', [1, 2])
+        target = gap.players[0]
+        now = time.time()
+        async def notify(coverage):
+            coverage.on_ingest(gap.players)
+            await coverage.task
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_roster(root, now-10, target)
+            coverage = watch.CoverageGaps(root, root / 'replays')
+            coverage.refresh(10, now)
+            database = root / 'bot.sqlite3'
+            store = Store(database)
+            try:
+                store.replace_top100([dict(username=target if i==67 else f'p{i}', pt=1000-i)
+                                      for i in range(1,101)], now)
+            finally:
+                store.close()
+            with closing(sqlite3.connect(database)) as db, patch.object(statistics_quality, '_CONFIGURED', True), \
+                    patch.object(statistics_quality, '_ENABLED', True):
+                db.execute('INSERT INTO stat_games VALUES(?,?,?,?,1)', ('g', now, now, now+3600))
+                db.execute("INSERT INTO stat_builds(fingerprint,main_complete,extra_complete) VALUES('b',1,1)")
+                db.executemany("INSERT INTO stat_views(digest,player,player_index,build,outcome) VALUES('g',?,?,'b',?)",
+                               [(target, 0, 'win'), (gap.players[1], 1, 'loss')])
+                db.execute("INSERT INTO stat_match_identity VALUES('g','match',2,1,NULL,1,?)", (now,))
+                db.commit()
+                asyncio.run(notify(coverage))
+                self.assertEqual(coverage.missing, {target})
+                self.assertEqual(self.ordered([duel,gap], {}, missing=coverage.missing), ['gap','duel'])
+                db.execute("UPDATE stat_match_identity SET game_no=1 WHERE digest='g'")
+                db.commit()
+                asyncio.run(notify(coverage))
+                self.assertIn(target, coverage.verified_at)
+                coverage.refresh(131, now+1)
+                self.assertEqual(self.ordered([duel,gap], {}, missing=coverage.missing), ['duel','gap'])
 
 
 if __name__ == '__main__':

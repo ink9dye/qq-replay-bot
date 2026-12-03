@@ -24,6 +24,7 @@ import random
 import re
 import secrets
 import socket
+import sqlite3
 import ssl
 import struct
 import sys
@@ -33,6 +34,7 @@ import time
 import weakref
 import zipfile
 from collections import Counter
+from contextlib import closing
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1171,6 +1173,7 @@ class ReplayWriter:
         self._hashes: set[str] = set()
         self.on_saved = None
         self.on_session = None
+        self.on_facts_updated = None
         self._day_matches: dict[tuple[str, str], int] = {}
         self._current_prefixes: dict[str, int] = {}
         self.last_written: list[Path] = []
@@ -1186,6 +1189,7 @@ class ReplayWriter:
         child._metrics = self._metrics
         child.on_saved = self.on_saved
         child.on_session = self.on_session
+        child.on_facts_updated = self.on_facts_updated
         return child
 
     def start_match(self) -> None:
@@ -2221,6 +2225,8 @@ class Spectator:
         if self.observed_sources and self.replay_writer.on_session:
             try:
                 self.replay_writer.on_session(self.deck_session_id, list(self.observed_sources))
+                if self.replay_writer.on_facts_updated:
+                    self.replay_writer.on_facts_updated(self.room.players)
             except Exception as exc:
                 log(f"记录整场录像索引失败：{exc}")
 
@@ -2477,6 +2483,118 @@ class SilentWindowTracker:
                     silent_ip_active=bool(self.start is not None))
 
 
+class CoverageGaps:
+    """Only the web roster can nominate gaps. Committed observations can retire them."""
+    def __init__(self, data_dir, replay_root):
+        self.data_dir = Path(data_dir)
+        self.replay_root = Path(replay_root)
+        self.missing = set()
+        self.verified_at = {}
+        self.next_refresh = 0.0
+        self.pending = set()
+        self.task = None
+
+    def refresh(self, monotonic_now, now):
+        if monotonic_now < self.next_refresh:
+            return
+        self.next_refresh = monotonic_now + 120
+        try:
+            item = json.loads((self.data_dir / 'cache' / 'roster.json').read_text(encoding='utf-8-sig'))
+            body = item['body']
+            if isinstance(body, str):
+                body = json.loads(body)
+            generated = float(body['generated_at'])
+            people = body['people']
+            if (item['status'] != 200 or not 0 <= now - generated <= 1800
+                    or body['roster']['available'] is not True or body['roster']['stale'] is not False
+                    or body['current_players'] != 100 or len(people) != 100
+                    or {p['rank'] for p in people} != set(range(1, 101))
+                    or any(not isinstance(p['player'], str) or not p['player'].strip()
+                           or type(p['observed']) is not bool for p in people)):
+                raise ValueError('incomplete roster')
+            observed = {p['player'].strip(): p['observed'] for p in people}
+            missing = {name for name, seen in observed.items() if not seen}
+            if (len(observed) != 100 or len(missing) == 100 or len(missing) != body['missing_players']
+                    or 100 - len(missing) != body['covered_players']):
+                raise ValueError('inconsistent coverage')
+            # A snapshot generated before the callback may still be published afterwards.
+            self.verified_at = {name: at for name, at in self.verified_at.items()
+                                if name in missing and at >= generated}
+            self.missing = missing.difference(self.verified_at)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            self.missing.clear()
+
+    def confirmed(self, names):
+        from bot.statistics_dashboard import population
+        # Use the web's selected-player path only for participants of a relevant
+        # committed replay. No database queries during room selection.
+        database = (self.data_dir / 'bot.sqlite3').resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(database, uri=True, timeout=1)) as db:
+            db.row_factory = sqlite3.Row
+            # The shared selected-player quality path also checks the match's outcome.
+            # Bound database work, including if a nested reader catches an interruption.
+            deadline = time.monotonic() + 2
+            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 2000)
+            db.execute('BEGIN')
+            _, latest, _ = population(db, self.replay_root, time.time(), players=tuple(names),
+                                      resolve_rank=False, include_details=False, light_build=True)
+            if time.monotonic() >= deadline:
+                raise TimeoutError('coverage verification budget')
+        return set(latest)
+
+    def on_ingest(self, players):
+        # Run on the event loop, including notifications from upload threads.
+        self.pending.update(p for p in players if isinstance(p, str) and p.strip() in self.missing)
+        if self.pending and (self.task is None or self.task.done()):
+            self.task = asyncio.create_task(self.verify_pending())
+
+    async def verify_pending(self):
+        while self.pending:
+            names, self.pending = self.pending, set()
+            try:
+                confirmed = await asyncio.to_thread(self.confirmed, names)
+            except Exception as error:
+                # A failed verification cannot establish either presence or absence.
+                log(f"采集补盲等待下次名册刷新：入库核验失败（{type(error).__name__}）")
+                self.missing.clear()
+                return
+            for name in confirmed:
+                self.verified_at[name] = time.time()
+                self.missing.discard(name)
+
+
+class DispatchClock:
+    def __init__(self):
+        self.next_dispatch_at = 0.0
+        self.last_success = None
+        self.jitter_fraction = 0.0
+        self.last_notice = {}
+
+    def skipped(self, reason, room, now):
+        if now - self.last_notice.get(reason, float('-inf')) >= 60:
+            self.last_notice[reason] = now
+            log(f"采集派发等待：{reason}，房间 {room.key}")
+
+    def ready(self, rooms):
+        for room in rooms:
+            now = time.monotonic()
+            if now < self.next_dispatch_at:
+                self.skipped('全局冷却未到', room, now)
+                break
+            yield room
+
+    def dispatched(self, now, gate):
+        self.last_success = now
+        self.jitter_fraction = random.random()
+        self.next_dispatch_at = now + gate.min_interval + self.jitter_fraction * gate.jitter
+
+    def protect_interval(self, gate):
+        # A stricter night setting may extend a pending deadline without a second draw.
+        if self.last_success is not None:
+            self.next_dispatch_at = max(self.next_dispatch_at, self.last_success
+                                        + gate.min_interval + self.jitter_fraction * gate.jitter)
+
+
 class CaptureMonitor:
     """有界排队、前200内战优先；计数只描述当前进程实际看到的房间。"""
     def __init__(self, limit=200):
@@ -2487,8 +2605,9 @@ class CaptureMonitor:
                            noreplay_observations=0, gone_silent=0, gone_stale=0)
         self.waiting = self.overflow = self.cooling = 0
 
-    def candidates(self, rooms, matched, active, cooldown, now, starts=None, remote_until=None):
-        """前200内战优先；各档按开局时间切5分钟批次，批内排名和更小优先。"""
+    def candidates(self, rooms, matched, active, cooldown, now, starts=None, remote_until=None,
+                   missing=frozenset()):
+        """补盲、前200内战、其他依次排队；各档保持原五分钟窗口。"""
         matched = list({room.key:room for room in matched}.values())
         current = {r.key for r in rooms}
         for key in list(self.rooms):
@@ -2514,9 +2633,11 @@ class CaptureMonitor:
                 started = info.get('first_seen')
             return float(started or now)
 
-        # 前200内战是最高档，不受其他档较早开局的影响。
+        # 补盲跨档优先，同档窗口内优先内战，再比较双方名次和。
         # 各档独立按5分钟窗口切组，沿用批内排名和、跨批早开局优先。
-        tiers = {r.key: 0 if room_is_top200_duel(r) else 1 for r in pending}
+        duels = {r.key: room_is_top200_duel(r) for r in pending}
+        tiers = {r.key: (-1 if any(p.strip() in missing for p in r.players)
+                         else 0 if duels[r.key] else 1) for r in pending}
         pending.sort(key=lambda r: (tiers[r.key], start_of(r), r.key))
         ordered = []
         index = 0
@@ -2528,7 +2649,7 @@ class CaptureMonitor:
                    and start_of(pending[end]) - base <= JOIN_PRIORITY_WINDOW_SECONDS):
                 end += 1
             group = pending[index:end]
-            group.sort(key=lambda r: (room_rank_sum(r), start_of(r), r.key))
+            group.sort(key=lambda r: (not duels[r.key], room_rank_sum(r), start_of(r), r.key))
             ordered.extend(group)
             index = end
         pending = ordered
@@ -2791,8 +2912,20 @@ async def serve(
         watch_targets(names, rank_rules),
         str(config.get("name_match") or "exact"),
     )
-    writer.on_saved = on_saved
+    coverage = CoverageGaps(config.get('data_dir') or DATA_DIR, writer.directory)
+    coverage.refresh(time.monotonic(), time.time())
+    loop = asyncio.get_running_loop()
+
+    def notify_coverage(players):
+        loop.call_soon_threadsafe(coverage.on_ingest, tuple(players))
+
+    def after_save(written, players, when, digest):
+        on_saved(written, players, when, digest)
+        notify_coverage(players)
+
+    writer.on_saved = after_save if on_saved is not None else None
     writer.on_session = on_session
+    writer.on_facts_updated = notify_coverage
     remote = None
     remote_cfg = config.get("remote") if isinstance(config.get("remote"), dict) else {}
     if not remote_cfg:
@@ -2824,6 +2957,7 @@ async def serve(
                              log=log, bind=(str(remote_cfg.get("bind_host") or "127.0.0.1"),
                                             int(remote_cfg.get("bind_port") or 8791)),
                              token_store=token_store, **query_options)
+        api.on_facts_updated = notify_coverage
         if api.start():
             remote = dict(jobs=jobs, api=api, wait=float(remote_cfg.get("claim_wait_seconds") or 3.0))
             log(f"远程观战：已启用，等待间隔 {remote['wait']:g} 秒，任务租期 {jobs.lease:g} 秒")
@@ -2886,7 +3020,7 @@ async def serve(
     remote_reported = 0
     remote_rooms: dict[str, float] = {}
     remote_assigned_rooms: set[str] = set()
-    last_remote_dispatch = 0.0
+    dispatch_clock = DispatchClock()
     silent_tracker = SilentWindowTracker()
     probation_enabled = config_flag(config, "probation_enabled", True) and gate.min_interval > 0
     probation_until = time.monotonic() + PROBATION_SECONDS if probation_enabled else 0.0
@@ -3175,8 +3309,13 @@ async def serve(
             remote_assigned_rooms.intersection_update(key for key, until in remote_rooms.items() if until > queue_now)
             matched = [room for room in matched if room.key not in dead_rooms]
             assigned_until = {key:remote_rooms[key] for key in remote_assigned_rooms}
-            matched = monitor.candidates(rooms, matched, active, cooldown_until, queue_now, starts, remote_until=assigned_until)
+            coverage.refresh(queue_now, time.time())
+            missing = (coverage.missing.intersection(name.strip() for name in _official_ranks)
+                       if len(_official_ranks) == 100 and not _official_rank_stale else set())
+            matched = monitor.candidates(rooms, matched, active, cooldown_until, queue_now, starts,
+                                         remote_until=assigned_until, missing=missing)
             now = time.time()
+            ready_rooms = []
             for room in matched:
                 if room.key in active or cooldown_until.get(room.key, 0) > time.monotonic():
                     continue
@@ -3186,6 +3325,7 @@ async def serve(
                     if room.key not in join_at:
                         join_at[room.key] = now + preexisting_min + (preexisting_max - preexisting_min) * random.random()
                     if join_at[room.key] > now:
+                        dispatch_clock.skipped('开局延迟未到', room, queue_now)
                         continue
                 known_start = starts.get(room.key)
                 scheduled_before = join_at.get(room.key)
@@ -3202,7 +3342,7 @@ async def serve(
                         # 第一次给这局定进入时刻：和上一个计划至少隔 plan_gap，计划行不再扎堆。
                         when = plan_gap_after(plan_cursor, when, plan_gap)
                     join_at[room.key] = when
-                if action == "wait":
+                if action == "wait" or (when is not None and now < when):
                     if room.key not in announced_wait and when is not None:
                         announced_wait.add(room.key)
                         clock = datetime.fromtimestamp(when).strftime("%H:%M:%S")
@@ -3226,9 +3366,18 @@ async def serve(
                     # 已经交给远程端的房间不再派发/本地重进：房间推送可能延迟删房，
                     # 否则同一间会每 5 秒被重复派发一次（客户端只能拒绝，形成空转）。
                     continue
+                ready_rooms.append(room)
+
+            # Keep opening-delay plans for all rooms, including while dispatch is cooling down.
+            dispatch_clock.protect_interval(gate)
+            for room in dispatch_clock.ready(ready_rooms) if remote is not None else ready_rooms:
+                if len(active) >= limit:
+                    break
+                known_start = starts.get(room.key)
                 if not local_watch and remote is not None and remote["jobs"].free_slots() <= 0:
                     # server-only：没有空闲客户端时不要空派发（否则 offered 会空涨、还占 3 秒）。
-                    continue
+                    dispatch_clock.skipped('无空闲客户端', room, time.monotonic())
+                    break
                 gate_now = time.monotonic()
                 if local_watch:
                     allowed, wait_seconds = gate.allow(gate_now)
@@ -3265,15 +3414,11 @@ async def serve(
                     continue
                 if remote is not None and remote["jobs"].online_workers() > 0:
                     # 远程端有在线且有余量时优先派发；派不出去再走本地观战。
-                    if not local_watch:
-                        now_remote = time.monotonic()
-                        if now_remote - last_remote_dispatch < gate.min_interval + random.uniform(0.0, gate.jitter):
-                            continue
                     worker = await dispatch_remote(remote, config, room, writer, known_start, shown, reason)
                     if worker:
                         remote_dispatched += 1
                         now_remote = time.monotonic()
-                        last_remote_dispatch = now_remote
+                        dispatch_clock.dispatched(now_remote, gate)
                         for key, until in list(remote_rooms.items()):
                             if until <= now_remote:
                                 remote_rooms.pop(key, None)
@@ -3370,6 +3515,8 @@ async def serve(
     finally:
         if remote is not None:
             remote["api"].stop()
+        if coverage.task is not None:
+            await coverage.task
         if rank_window is not None:rank_window.close()
         _observed_room_ranks.clear()
         watch_event("shutdown", pid=os.getpid(), started=gate.stats['started'],
