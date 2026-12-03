@@ -1,2 +1,2 @@
 # Remove expired scratch dirs and superseded snapshots; deletions/errors go to the journal.
-41 * * * * root /usr/bin/ionice -c 3 /usr/bin/nice -n 19 /usr/bin/systemd-cat -t ygobot-disk-cleanup /usr/bin/python3 /usr/local/sbin/ygobot-disk-cleanup.py --apply
+*/10 * * * * root /usr/bin/ionice -c 3 /usr/bin/nice -n 19 /usr/bin/systemd-cat -t ygobot-disk-cleanup /usr/bin/python3 /usr/local/sbin/ygobot-disk-cleanup.py --apply
