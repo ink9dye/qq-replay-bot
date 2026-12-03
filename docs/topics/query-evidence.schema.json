@@ -1,0 +1,348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.ygobot.invalid/query-evidence/1.0.json",
+  "title": "Read-only query evidence 1.0",
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "built_at": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "as_of": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "stale": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rank_membership_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "quality_enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "saved_at": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "required": [
+        "source",
+        "built_at",
+        "as_of",
+        "stale",
+        "rank_membership_version",
+        "quality_enabled",
+        "saved_at"
+      ],
+      "additionalProperties": false
+    },
+    "metric": {
+      "type": "object",
+      "properties": {
+        "segment": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ranking_basis": {
+          "enum": [
+            "snapshot_current",
+            "recorded_at",
+            null
+          ]
+        },
+        "self_rank_range": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "opponent_rank_range": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "sample_unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "inclusion": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "denominator": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "missing_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "excluded_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "recorded_at": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "required": [
+        "segment",
+        "ranking_basis",
+        "self_rank_range",
+        "opponent_rank_range",
+        "sample_unit",
+        "inclusion",
+        "denominator",
+        "missing_count",
+        "excluded_count",
+        "recorded_at"
+      ],
+      "additionalProperties": false
+    },
+    "card": {
+      "type": "object",
+      "properties": {
+        "requested_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "canonical_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      },
+      "required": [
+        "requested_code",
+        "canonical_code"
+      ],
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/artifact"
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/metric"
+          }
+        },
+        "card": {
+          "$ref": "#/$defs/card"
+        }
+      },
+      "required": [
+        "artifact",
+        "metrics",
+        "card"
+      ],
+      "additionalProperties": false
+    },
+    "ready": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object"
+        },
+        "meta": {
+          "type": "object",
+          "properties": {
+            "schema_version": {
+              "const": "1.0"
+            },
+            "status": {
+              "const": "ready"
+            },
+            "precomputed_only": {
+              "const": true
+            },
+            "provenance": {
+              "$ref": "#/$defs/provenance"
+            }
+          },
+          "required": [
+            "schema_version",
+            "status",
+            "precomputed_only",
+            "provenance"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "data",
+        "meta"
+      ],
+      "additionalProperties": false
+    },
+    "not_ready": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "data": {
+          "type": "null"
+        },
+        "error": {
+          "const": "evidence_not_ready"
+        },
+        "reason": {
+          "enum": [
+            "archive_missing",
+            "stale_not_allowed",
+            "limit_exceeded_short_archive",
+            "quality_incompatible",
+            "format_incompatible",
+            "membership_incompatible",
+            "card_unresolved"
+          ]
+        },
+        "meta": {
+          "type": "object",
+          "properties": {
+            "schema_version": {
+              "const": "1.0"
+            },
+            "status": {
+              "const": "not_ready"
+            },
+            "precomputed_only": {
+              "const": true
+            },
+            "provenance": {
+              "$ref": "#/$defs/provenance"
+            }
+          },
+          "required": [
+            "schema_version",
+            "status",
+            "precomputed_only",
+            "provenance"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "data",
+        "error",
+        "reason",
+        "meta"
+      ],
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "string",
+          "enum": [
+            "bad_param",
+            "bad_code",
+            "unauthorized",
+            "busy",
+            "query_unavailable",
+            "query_disabled",
+            "query_auth_disabled",
+            "evidence_disabled"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ready"
+    },
+    {
+      "$ref": "#/$defs/not_ready"
+    },
+    {
+      "$ref": "#/$defs/error"
+    }
+  ]
+}

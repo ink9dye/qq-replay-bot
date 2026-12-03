@@ -899,7 +899,8 @@ class ReplayStore:
                     continue
                 index = game["game_no"] or 1
                 arcname = "%s/%d_%s" % (folder, index, game["name"])
-                archive.write(path, arcname)
+                from .replay_runtime import select_download
+                archive.write(select_download(path, self.db_path.parent / 'replay-compat'), arcname)
                 archive.writestr("%s/%d_game.json" % (folder, index),
                                  json.dumps(self._game_summary(game),
                                             ensure_ascii=False, indent=2))
@@ -926,7 +927,8 @@ class ReplayStore:
         name = Path(str(row["rel_path"] or "")).name
         if path is None or not path.is_file():
             return None, name
-        return path, name
+        from .replay_runtime import select_download
+        return select_download(path, self.db_path.parent / 'replay-compat'), name
 
     def search_files(self, *, player: str = "", start: float = 0.0, end: float = 0.0,
                      page: int = 1, page_size: int = DEFAULT_PAGE) -> dict:
@@ -1225,6 +1227,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not (path == API_PREFIX or path.startswith(API_PREFIX + "/")):
             self._send_json(404, dict(ok=False, error="not_found"))
             return
+        if parts.path in (API_PREFIX + "/env-manifest", API_PREFIX + "/changes") or parts.path.startswith(API_PREFIX + "/artifacts/"):
+            self.app().research.handle(self, parts.path, parts.query)
+            return
         row = self.app().authorize(self.headers.get("Authorization"))
         if row is None:
             self._send_json(401, dict(ok=False, error="unauthorized"))
@@ -1346,12 +1351,19 @@ class _Handler(BaseHTTPRequestHandler):
 
 class ReplayApiServer:
     def __init__(self, root, *, host: str = "127.0.0.1", port: int = 8792,
-                 db_path=None, replays_dir=None, log=None):
+                 db_path=None, replays_dir=None, log=None, research_settings=None, research_guard=None):
         root_path = Path(root).resolve()
         self.log = log or (lambda message: print(message, flush=True))
         self.store = ReplayStore(db_path or root_path / "data" / "bot.sqlite3",
                                  replays_dir or root_path / "data" / "replays")
         self.app = ReplayApp(self.store, log=self.log)
+        if not __package__ and __name__ == "__main__":
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from bot.research_sync_api import ResearchSync
+        if research_settings is None:
+            research_settings = load_settings(root_path)["research_settings"]
+        self.app.research = ResearchSync(root_path, self.store.db_path.absolute().parent,
+                                         self.store.replays_dir, research_settings, guard=research_guard)
         self.httpd = ThreadingHTTPServer((host, int(port)), _Handler)
         self.httpd.daemon_threads = True
         self.httpd.app = self.app  # type: ignore[attr-defined]
@@ -1412,6 +1424,7 @@ def load_settings(root: Path) -> dict:
         config = {}
     section = config.get("replay_api")
     section = section if isinstance(section, dict) else {}
+    settings["research_settings"] = {k: v for k, v in section.items() if k.startswith("research_")}
     settings["host"] = str(section.get("bind_host") or settings["host"])
     try:
         settings["port"] = int(section.get("bind_port") or settings["port"])
@@ -1437,6 +1450,7 @@ def main(argv=None) -> int:
     server = ReplayApiServer(
         root,
         host=args.host or settings["host"],
+        research_settings=settings["research_settings"],
         port=args.port or settings["port"],
         db_path=args.db or settings["db_path"],
         replays_dir=args.replays or settings["replays_dir"],

@@ -121,11 +121,12 @@ CACHED_API_PATHS=frozenset('/statistics/api/'+name for name in (
     'query-side-plan','player-search','query-card/usage','query-card/flow','query-card/winrate'))
 
 
-def owner_secret(path):
+def owner_secret(path, *, create=True):
     path=Path(path)
-    try:
-        with path.open('x',encoding='ascii') as stream:stream.write(secrets.token_urlsafe(32))
-    except FileExistsError:pass
+    if create:
+        try:
+            with path.open('x',encoding='ascii') as stream:stream.write(secrets.token_urlsafe(32))
+        except FileExistsError:pass
     secret=path.read_text(encoding='ascii').strip()
     if len(secret)!=43 or any(c not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-' for c in secret):
         raise ValueError('statistics owner credential invalid')
@@ -175,6 +176,12 @@ class StatisticsPortal:
 
     def route(self,path,headers,client):
         api_path=urlsplit(path).path
+        if api_path.startswith('/statistics/api/query-evidence/'):
+            return self._route(path,headers,client)
+        if api_path == '/statistics/api/query-card/winrate' and 'precomputed_only' in parse_qs(
+                urlsplit(path).query, keep_blank_values=True):
+            # The authenticated inner route parses the flag and owns any normal compute gate.
+            return self._route(path,headers,client)
         # Cached queries own their gate: cache hits must never queue behind a cold query.
         candidate_groups=api_path=='/statistics/api/groups'
         # 组合编辑（组列表/单组详情）改读后台快照，本身已是亚秒级：不再争全局计算锁，
@@ -982,7 +989,7 @@ class StatisticsPortal:
             if json.loads(body).get('version') != 2:
                 return None
             from .statistics_rank_scope import membership_matches
-            if '200' in scope and not membership_matches(self.database, json.loads(body), float(self.clock())):
+            if '200' in scope and not membership_matches(self.database, json.loads(body), float(self.clock()), allow_stale=True):
                 return None
             return self._reply(200, body, 'application/json; charset=utf-8',
                                {'X-Statistics-State': 'precomputed',
@@ -1013,7 +1020,7 @@ class StatisticsPortal:
             if not body or len(body) > 8 * 1024 * 1024:
                 return None
             from .statistics_rank_scope import membership_matches
-            if not membership_matches(self.database, json.loads(body), float(self.clock())):
+            if not membership_matches(self.database, json.loads(body), float(self.clock()), allow_stale=True):
                 return None
             if matrix_precomputed_scope(args) is None:
                 from .statistics_matrix import filter_snapshot
@@ -1045,7 +1052,8 @@ class StatisticsPortal:
                 with closing(open_readonly(self.database, timeout=2)) as db:
                     db.execute('BEGIN')
                     latest = latest_replay_at(db, player)
-                    payload = read_build(db, self.database.parent, player, latest, self.clock())
+                    payload = read_build(db, self.database.parent, player, latest, self.clock(),
+                                         allow_stale=True)
                     if payload is MISS:
                         return None
             saved = path.stat().st_mtime
@@ -1138,7 +1146,7 @@ class StatisticsPortal:
             item=self._card_metrics_cache.get(key)
             if item is not None and 0.0<=now-item[0]<=ttl:
                 from .statistics_rank_scope import ranked_key, membership_matches
-                if not ranked_key(('card-metrics', key)) or membership_matches(self.database, json.loads(item[1][2])):
+                if not ranked_key(('card-metrics', key)) or membership_matches(self.database, json.loads(item[1][2]), allow_stale=True):
                     return item[1]
             if item is not None:
                 self._card_metrics_cache.pop(key,None)
@@ -1257,6 +1265,7 @@ class StatisticsPortal:
 
     def _query_extension_reply(self, parsed):
         """Owner-authenticated, loopback-only adapters for the query API."""
+        import os
         from .query_core import query_options, query_player, QueryRequestError
         path = parsed.path
         args = parse_qs(parsed.query, keep_blank_values=True)
@@ -1274,7 +1283,19 @@ class StatisticsPortal:
                     raise QueryRequestError('no_build', 404)
                 return reply
             kind = path.rsplit('/', 1)[-1]
-            if path != '/statistics/api/query-card/' + kind or kind not in ('usage', 'flow', 'winrate'):
+            profile_route = path == '/statistics/api/query-evidence/card/profile'
+            if path.startswith('/statistics/api/query-evidence/') and not profile_route:
+                from .query_core import evidence_request
+                from .query_meta_evidence import published_evidence
+                route, entity, options = evidence_request(
+                    path.removeprefix('/statistics/api/query-evidence/'), parsed.query)
+                if os.environ.get('YGO_QUERY_EVIDENCE', '1') != '1':
+                    return self._reply(503, '{"ok":false,"error":"evidence_disabled"}', 'application/json')
+                doc = published_evidence(self.database, self.replay_root, self.clock(), route, entity, options)
+                return self._reply(200 if doc['ok'] else 503, json.dumps(doc, ensure_ascii=False),
+                                   'application/json; charset=utf-8')
+            if not profile_route and (path != '/statistics/api/query-card/' + kind
+                                      or kind not in ('usage', 'flow', 'winrate')):
                 return self._reply(404, '{}', 'application/json')
             code_values = args.pop('code', [])
             if len(code_values) != 1 or not re.fullmatch(r'[0-9]{1,10}', code_values[0]):
@@ -1284,6 +1305,22 @@ class StatisticsPortal:
                 raise QueryRequestError('bad_code')
             from urllib.parse import urlencode
             options = query_options(urlencode(args, doseq=True), kind)
+            if profile_route or options.get('precomputed_only') == 1:
+                from .card_winrate_query import evidence
+                from .query_evidence import to_envelope
+                if os.environ.get('YGO_QUERY_EVIDENCE', '1') != '1':
+                    return self._reply(503, '{"ok":false,"error":"evidence_disabled"}', 'application/json')
+                if profile_route:
+                    from .query_card_profile import profile
+                    doc = profile(self.database, self.database.parent, self.clock(), code=code,
+                                  limit=options['limit'], allow_stale=bool(options['allow_stale']),
+                                  sections=options['sections'])
+                    return self._reply(200 if doc['ok'] else 503, json.dumps(doc, ensure_ascii=False),
+                                       'application/json; charset=utf-8')
+                result = evidence(self.database, self.database.parent, self.clock(), code=code,
+                                  limit=options['limit'], allow_stale=bool(options['allow_stale']))
+                return self._reply(result.http_status, json.dumps(to_envelope(result), ensure_ascii=False),
+                                   'application/json; charset=utf-8')
 
             def compute_card(db):
                 # collect owns its connection; do not hold a second read snapshot.
@@ -1326,13 +1363,9 @@ class StatisticsPortal:
                                 item[partition]['rate'] = None
                     result['generated_at'] = data_at if data_at is not None else now
                 else:
-                    from .card_winrate import collect
-                    profile = self._query_winrate_profile(code, now, options['limit'])
-                    if profile is not None:
-                        result = profile
-                    else:
-                        result = collect(self.database, self.replay_root, now,
-                                         code=code, limit=options['limit'])
+                    from .card_winrate_query import query
+                    result = query(self.database, self.database.parent, self.replay_root, now,
+                                   code=code, limit=options['limit'])
                 return dict(result, requested_code=code)
 
             key = ('query-card', kind, code, tuple(sorted(options.items())))
@@ -1364,7 +1397,7 @@ class StatisticsPortal:
             return None, None
         try:
             canonical, _name = resolve_code(Path(self.database).parent, code, db)
-            meta = qq_card_cache.load_snapshot(self.database, float(self.clock()))
+            meta = qq_card_cache.load_snapshot(self.database, float(self.clock()), allow_stale=True)
         except (KeyError, ValueError):
             raise
         except Exception:
@@ -1382,10 +1415,8 @@ class StatisticsPortal:
         return inputs, (float(built) if isinstance(built, (int, float)) else None)
 
     def _query_winrate_profile(self, code, now, limit=20):
-        """与其他入口共用同一份档案读取（qq_card_cache.winrate_get）；缺失/过期/旧 schema 返回 None。"""
-        from .qq_card_cache import winrate_get
-        payload, _code = winrate_get(self.database, Path(self.database).parent, now,
-                                     code=code, limit=limit, payload_key='payload20')
+        from .card_winrate_query import cached
+        payload, _ = cached(self.database, self.database.parent, now, code=code, limit=limit)
         return payload
 
     def _query_card_fast_reply(self, key, code, kind, options):

@@ -77,7 +77,7 @@ const unlock=k=>act('unlock',{key:k});
 
     @staticmethod
     def _is_query_extension(path):
-        return (path in ('/query-api/binding', '/query-api/binding/unbind')
+        return (path.startswith('/query-api/evidence/') or path in ('/query-api/binding', '/query-api/binding/unbind')
                 or bool(re.fullmatch(r'/query-api/player/[^/]+/side-plan', path))
                 or bool(re.fullmatch(r'/query-api/card/[^/]+/(usage|flow|winrate)', path)))
 
@@ -91,11 +91,20 @@ const unlock=k=>act('unlock',{key:k});
         if extension and self._query_identity() is None:
             return
         heavy = self._is_heavy(parts.path)
+        evidence_mode = parts.path.startswith('/query-api/evidence/')
+        if not post and re.fullmatch(r'/query-api/card/[^/]+/winrate', parts.path):
+            try:
+                evidence_mode = query_options(parts.query, 'winrate').get('precomputed_only') == 1
+            except QueryRequestError as exc:
+                self._send(exc.status, dict(ok=False, error=exc.error))
+                return
+        if evidence_mode:
+            heavy = False
         light_gate = getattr(self.server, "query_light_gate", None) or getattr(self.server, "query_gate", None)
         heavy_gate = getattr(self.server, "query_heavy_gate", None) or light_gate
         gate = heavy_gate if heavy else light_gate
         wait = float(getattr(self.server, "query_heavy_wait" if heavy else "query_light_wait", 0.0) or 0.0)
-        if gate is None or not gate.acquire(timeout=wait):
+        if gate is None or not gate.acquire(timeout=0 if evidence_mode else wait):
             retry = 3 if heavy else 1
             self._send(429, dict(ok=False, error="busy" if extension else "query_busy", retry_after=retry),
                        headers={"Retry-After": str(retry)})
@@ -293,11 +302,26 @@ const unlock=k=>act('unlock',{key:k});
             if parts.query:
                 raise QueryRequestError('bad_param')
             data = core.binding_get(info['identity'])
+        elif path.startswith('/query-api/evidence/'):
+            match = re.fullmatch(r'/query-api/evidence/card/([^/]*)/profile', path)
+            if match is None:
+                data = core.published_evidence(path.removeprefix('/query-api/evidence/'), parts.query)
+            else:
+                raw = match.group(1)
+                if not re.fullmatch(r'[0-9]{1,10}', raw) or not 1 <= int(raw) <= 4294967295:
+                    raise QueryRequestError('bad_code')
+                data = core.card_profile(int(raw), **query_options(parts.query, 'profile'))
+            self._send(200 if data['ok'] else 503, data)
+            return True
         elif path.startswith('/query-api/card/'):
             seg = path.split('/')
             if not re.fullmatch(r'[0-9]{1,10}', seg[3]) or not 1 <= int(seg[3]) <= 4294967295:
                 raise QueryRequestError('bad_code')
-            data = core.card_stat(seg[4], int(seg[3]), **query_options(parts.query, seg[4]))
+            options = query_options(parts.query, seg[4])
+            data = core.card_stat(seg[4], int(seg[3]), **options)
+            if options.get('precomputed_only') == 1:
+                self._send(200 if data['ok'] else 503, data)
+                return True
         elif path.endswith('/side-plan'):
             encoded = path.split('/')[3]
             if re.search(r'%(?![0-9a-fA-F]{2})', encoded):

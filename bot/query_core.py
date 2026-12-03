@@ -52,15 +52,35 @@ def query_player(value, required=False):
 def query_options(query, kind):
     """Strict parsing for new endpoints; leave legacy query semantics alone."""
     args = urllib.parse.parse_qs(query, keep_blank_values=True)
+    evidence_options = {}
+    if kind == 'profile':
+        from .query_evidence import PROFILE_SECTIONS
+        stale = args.pop('allow_stale', ['1'])
+        sections = args.pop('sections', [','.join(PROFILE_SECTIONS)])
+        if len(sections) != 1 or stale not in (['0'], ['1']):
+            raise QueryRequestError('bad_param')
+        names = sections[0].split(',')
+        if any(name not in PROFILE_SECTIONS for name in names) or len(set(names)) != len(names):
+            raise QueryRequestError('bad_param')
+        evidence_options = dict(allow_stale=int(stale[0]), sections=sections[0])
+    if kind == 'winrate':
+        mode = args.pop('precomputed_only', ['0'])
+        if mode not in (['0'], ['1']):
+            raise QueryRequestError('bad_param')
+        if mode == ['1']:
+            stale = args.pop('allow_stale', ['1'])
+            if stale not in (['0'], ['1']):
+                raise QueryRequestError('bad_param')
+            evidence_options = dict(precomputed_only=1, allow_stale=int(stale[0]))
     specs = {'usage': {'limit': (20, 1, 100)},
-             'flow': {}, 'winrate': {'limit': (20, 1, 20)},
+             'profile': {'limit': (20, 1, 20)}, 'flow': {}, 'winrate': {'limit': (20, 1, 20)},
              'side-plan': {'top': (6, 1, 12), 'recent': (5, 1, 10),
                            'min_side_games': (3, 1, 100),
                            'opponent_range': (200, 0, 200)}}[kind]
     allowed = set(specs) | ({'digest'} if kind == 'side-plan' else set())
     if set(args) - allowed or any(len(v) != 1 for v in args.values()):
         raise QueryRequestError('bad_param')
-    result = {}
+    result = evidence_options
     for key, (default, low, high) in specs.items():
         text = args.get(key, [str(default)])[0]
         if not re.fullmatch(r'[0-9]{1,10}', text):
@@ -75,6 +95,92 @@ def query_options(query, kind):
             raise QueryRequestError('bad_param')
         result['digest'] = digest
     return result
+
+
+# (kind, view) is also checked when accepting a reply from the internal portal.
+EVIDENCE_VIEWS = {
+    'overview': ('meta_overview', None), 'matrix': ('matrix', 'table'),
+    'matrix-cell': ('matrix', 'cell'), 'card-report': ('card_report', None),
+    'decks': ('player_build_side', 'decks'), 'side-plan': ('player_build_side', 'side_plan'),
+    'replay': ('replay_locator', None),
+}
+
+
+def evidence_request(path, query):
+    """Parse the relative public/internal evidence path identically at both boundaries."""
+    parts = path.split('/')
+    if len(parts) == 2 and parts[0] == 'meta' and parts[1] in (
+            'overview', 'matrix', 'matrix-cell', 'card-report'):
+        route, entity = parts[1], None
+    elif len(parts) == 3 and parts[0] == 'player' and parts[2] in ('decks', 'side-plan'):
+        try:
+            entity = query_player(urllib.parse.unquote(parts[1], errors='strict'), required=True)
+        except (QueryRequestError, UnicodeError):
+            raise QueryRequestError('bad_param') from None
+        route = parts[2]
+    elif len(parts) == 2 and parts[0] == 'replay':
+        route, entity = 'replay', parts[1]
+        if not re.fullmatch('[0-9a-f]{64}', entity):
+            raise QueryRequestError('bad_param')
+    else:
+        raise QueryRequestError('not_found', 404)
+    args = urllib.parse.parse_qs(query, keep_blank_values=True)
+    if any(len(values) != 1 for values in args.values()):
+        raise QueryRequestError('bad_param')
+    values = {key: items[0] for key, items in args.items()}
+    stale = values.pop('allow_stale', '1')
+    if stale not in ('0', '1'):
+        raise QueryRequestError('bad_param')
+    options = {'allow_stale': int(stale)}
+    if route == 'side-plan':
+        options.update(query_options(urllib.parse.urlencode(values), 'side-plan'))
+        return route, entity, options
+    if route in ('matrix', 'matrix-cell', 'card-report'):
+        for key in ('self_range', 'opponent_range'):
+            value = values.pop(key, '200')
+            if value not in ('100', '200', 'all'):
+                raise QueryRequestError('bad_param')
+            options[key] = value
+        labels = ('deck',) if route == 'card-report' else ('row', 'column')
+        if 'col' in values and route != 'card-report':
+            if 'column' in values:
+                raise QueryRequestError('bad_param')
+            values['column'] = values.pop('col')
+        for key in labels:
+            if key in values:
+                options[key] = query_player_label(values.pop(key))
+            elif route == 'matrix-cell':
+                raise QueryRequestError('bad_param')
+        numbers = {'limit': (100, 1, 500)}
+        if route == 'card-report':
+            if 'min_games' in values:
+                if 'min' in values:
+                    raise QueryRequestError('bad_param')
+                values['min'] = values.pop('min_games')
+            numbers.update(min=(10, 0, 1000000), code=(None, 1, 4294967295))
+        if 'threshold' in values:
+            from decimal import Decimal
+            raw = values.pop('threshold')
+            if not re.fullmatch(r'[0-9]{1,3}(?:\.[0-9]{1,6})?', raw) or Decimal(raw) > 100:
+                raise QueryRequestError('bad_param')
+            options['threshold'] = format(Decimal(raw).normalize(), 'f')
+        for key, (default, low, high) in numbers.items():
+            if key in values:
+                raw = values.pop(key)
+                if not re.fullmatch('[0-9]{1,10}', raw) or not low <= int(raw) <= high:
+                    raise QueryRequestError('bad_param')
+                options[key] = int(raw)
+            elif default is not None:
+                options[key] = default
+    if values:
+        raise QueryRequestError('bad_param')
+    return route, entity, options
+
+
+def query_player_label(raw):
+    if not raw.strip() or len(raw) > 128 or any(unicodedata.category(c) == 'Cc' for c in raw):
+        raise QueryRequestError('bad_param')
+    return raw.strip()
 
 
 class PortalBusy(PortalUnavailable):
@@ -104,14 +210,14 @@ class PortalClient:
         self.clock = clock
         self._cookie = ("", 0.0)
 
-    def _session_cookie(self, force: bool = False) -> str:
+    def _session_cookie(self, force: bool = False, *, read_only=False) -> str:
         from .statistics_portal import COOKIE, owner_secret
         value, at = self._cookie
         if not force and value and self.clock() - at < 4 * 3600:
             return value
         if self.secret_path is None:
             raise PortalUnavailable("portal_secret_missing")
-        url = f"{self.base}/statistics/access/{owner_secret(self.secret_path)}"
+        url = f"{self.base}/statistics/access/{owner_secret(self.secret_path, create=not read_only)}"
         request = urllib.request.Request(url)
         try:
             _OPENER.open(request, timeout=self.timeout)
@@ -130,13 +236,16 @@ class PortalClient:
         return value
 
     def get_json(self, path: str, params: dict | None = None):
+        evidence_mode = (path.startswith('/statistics/api/query-evidence/') or
+                         (path == '/statistics/api/query-card/winrate'
+                          and (params or {}).get('precomputed_only') == 1))
         query = ("?" + urllib.parse.urlencode(params)) if params else ""
         url = f"{self.base}{path}{query}"
         last: Exception | None = None
         for attempt in (1, 2):
             try:
                 request = urllib.request.Request(
-                    url, headers={"Cookie": self._session_cookie(force=attempt == 2),
+                    url, headers={"Cookie": self._session_cookie(force=attempt == 2, read_only=evidence_mode),
                                   **({"X-Query-Internal": "1"} if path.startswith(
                                       "/statistics/api/query-") else {})})
                 with _OPENER.open(request, timeout=self.timeout) as resp:
@@ -146,7 +255,7 @@ class PortalClient:
             except urllib.error.HTTPError as exc:
                 body = b""
                 try:
-                    body = exc.read(4096)
+                    body = exc.read(65536 if path.startswith('/statistics/api/query-evidence/') else 4096)
                 except OSError:
                     pass
                 finally:
@@ -163,6 +272,10 @@ class PortalClient:
                         doc = json.loads(body.decode("utf-8"))
                     except (ValueError, UnicodeError):
                         doc = None
+                    if evidence_mode and isinstance(doc, dict) and doc.get('error') == 'evidence_not_ready':
+                        return doc
+                    if evidence_mode and isinstance(doc, dict) and doc.get('error') == 'evidence_disabled':
+                        raise QueryRequestError('evidence_disabled', 503)
                     if isinstance(doc, dict) and doc.get("code") == "query_busy":
                         try:
                             retry = int(doc.get("retry_after") or 3)
@@ -293,8 +406,43 @@ class QueryCore:
         return self._cached(key, 30.0, lambda: self.portal.get_json(
             '/statistics/api/query-side-plan', params))
 
+    def published_evidence(self, path, query):
+        from .query_evidence import validate_envelope_11
+        route, entity, options = evidence_request(path, query)
+        if route in ('decks', 'side-plan'):
+            path = 'player/' + urllib.parse.quote(entity, safe='') + '/' + route
+        if not options.get('digest'):
+            options.pop('digest', None)
+        doc = self.portal.get_json('/statistics/api/query-evidence/' + path, options)
+        if (not validate_envelope_11(doc) or
+                (doc.get('kind'), doc.get('view')) != EVIDENCE_VIEWS[route]):
+            raise PortalUnavailable('invalid_evidence_envelope')
+        identity = doc['meta']['provenance']['entity']
+        if ((route == 'replay' and identity.get('replay_digest') != entity)
+                or (route in ('decks', 'side-plan') and identity.get('player') != entity)
+                or (doc['ok'] and options.get('digest') and identity.get('selected_digest') != options['digest'])):
+            raise PortalUnavailable('invalid_evidence_identity')
+        return doc
+
+    def card_profile(self, code, **options):
+        from .query_evidence import PROFILE_SECTIONS, validate_envelope_11
+        envelope = self.portal.get_json('/statistics/api/query-evidence/card/profile',
+                                        dict(code=code, **options))
+        sections = options.get('sections', ','.join(PROFILE_SECTIONS)).split(',')
+        if (not validate_envelope_11(envelope) or envelope.get('kind') != 'card_profile'
+                or envelope['meta']['provenance']['entity']['requested_code'] != code
+                or set(envelope['data']) != set(sections)):
+            raise PortalUnavailable('invalid_evidence_envelope')
+        return envelope
+
     def card_stat(self, kind, code, **options):
         params = dict(code=code, **options)
+        if kind == 'winrate' and options.get('precomputed_only') == 1:
+            from .query_evidence import validate_envelope
+            envelope = self.portal.get_json('/statistics/api/query-card/winrate', params)
+            if not validate_envelope(envelope) or envelope.get('meta', {}).get('precomputed_only') is not True:
+                raise PortalUnavailable('invalid_evidence_envelope')
+            return envelope
         key = ('card-stat', kind, code, tuple(sorted(options.items())))
         payload = self._cached(key, 300.0, lambda: self.portal.get_json(
             '/statistics/api/query-card/' + kind, params))
