@@ -104,6 +104,44 @@ class WatchPriorityTests(unittest.TestCase):
         self.assertEqual(self.ordered([other, duel], {'other': 1000, 'duel': 1700}, limit=1),
                          ['duel'])
 
+    def named_room(self, key, players, ranks):
+        watch._official_ranks.update(zip(players, ranks))
+        return watch.RoomInfo(key, key, key, list(players), True)
+
+    def test_priority_players_precede_gap_and_top200_even_when_older_later(self):
+        kci = self.named_room('kci', ['KCI', 'p1'], [500, 600])
+        rain = self.named_room('rain', ['雨雨雨1', 'p2'], [1, 2])
+        gap = self.room('gap', [67, 700])
+        duel = self.room('duel', [1, 2])
+        other = self.room('other', [400, 500])
+        starts = {'kci': 1900, 'rain': 2301, 'gap': 1000, 'duel': 1100, 'other': 1050}
+        self.assertEqual(
+            self.ordered([other, duel, gap, rain, kci], starts, missing={gap.players[0]}),
+            ['kci', 'rain', 'gap', 'duel', 'other'])
+
+    def test_priority_players_match_exact_names_only(self):
+        self.assertEqual(watch.priority_players(['KCI', 'KCI2', ' 雨雨雨1 ']), ['KCI', '雨雨雨1'])
+        near = self.named_room('near', ['KCI2', 'p'], [10, 20])
+        duel = self.room('duel', [1, 2])
+        self.assertEqual(self.ordered([near, duel], {'near': 1000, 'duel': 1100}),
+                         ['duel', 'near'])
+
+    def test_priority_tier_keeps_five_minute_batches(self):
+        early = self.named_room('early', ['KCI', 'p1'], [500, 600])
+        late = self.named_room('late', ['雨雨雨1', 'p2'], [1, 2])
+        self.assertEqual(self.ordered([late, early], {'early': 1000, 'late': 1301}),
+                         ['early', 'late'])
+        self.assertEqual(self.ordered([late, early], {'early': 1000, 'late': 1300}),
+                         ['late', 'early'])
+
+    def test_plan_join_never_enters_before_five_minutes(self):
+        start = 1000
+        self.assertEqual(watch.plan_join(start + 299, start, None, 120, 240, 1.0),
+                         ('wait', start + 300))
+        self.assertEqual(watch.plan_join(start + 300, start, None, 120, 240, 1.0),
+                         ('join', start + 300))
+        self.assertEqual(watch.plan_join(start, None, None, 120, 240, 0.0), ('join', start))
+
     def test_dispatch_clock_stops_queue_then_offers_only_first_ready_room(self):
         rooms = [self.room('duel', [1, 2]), self.room('other', [3, 300])]
         clock = watch.DispatchClock()

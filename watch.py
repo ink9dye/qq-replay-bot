@@ -113,8 +113,12 @@ JOIN_MAX_PER_HOUR_DEFAULT = 60
 # 房间从"我们看到开局"到真正进场的最大等待。实测一局通常 ≥15 分钟，所以留到 15 分钟：
 # 超过 15 分钟才判定"多半已到局末"；比 6 分钟能多捞回大量中盘对局。
 JOIN_MAX_ROOM_AGE = 900.0
+# 开局满 5 分钟才允许进场：宁可晚一点，也先确认对局已稳定进行。
+JOIN_MIN_ROOM_AGE = 300.0
 # 排名和优先只在开始时间差 ≤5 分钟的对局之间生效；超过则先看开始时间更早的。
 JOIN_PRIORITY_WINDOW_SECONDS = 300.0
+# 指定玩家：精确命中时单独列为最高档，优先于补盲和前200内战。
+PRIORITY_PLAYERS = frozenset({"KCI", "雨雨雨1"})
 # 夜间降档：02:00–07:00 并发 4–6、间隔 30 秒，把累计曲线压平（可配置/可关）。
 NIGHT_START_HOUR = 2
 NIGHT_END_HOUR = 7
@@ -1183,7 +1187,7 @@ class ReplayWriter:
         """固定此房间的归档范围；以后名单变化只影响新房间。"""
         targets = [target for target in self.targets
                    if replay_folders(players, [target], self.mode)]
-        child = ReplayWriter(self.directory, targets, self.mode)
+        child = ReplayWriter(self.directory, list(dict.fromkeys(targets + priority_players(players))), self.mode)
         child._hashes = self._hashes
         child._day_matches = self._day_matches
         child._metrics = self._metrics
@@ -1619,11 +1623,11 @@ def plan_join(
     max_seconds: float,
     roll: float,
 ) -> tuple[str, Optional[float]]:
-    """看到开局就按随机延迟进入；不知道开局时刻时立刻进入。roll 取 0 到 1。"""
+    """看到开局就按随机延迟进入，且至少等开局满 5 分钟；不知道开局时刻时立刻进入。roll 取 0 到 1。"""
     if started_at is None:
         return "join", now
-    low = min(min_seconds, max_seconds)
-    high = max(min_seconds, max_seconds)
+    low = max(JOIN_MIN_ROOM_AGE, min(min_seconds, max_seconds))
+    high = max(JOIN_MIN_ROOM_AGE, min_seconds, max_seconds)
     if scheduled is None:
         scheduled = started_at + low + (high - low) * min(max(roll, 0.0), 1.0)
     if now >= scheduled:
@@ -1634,6 +1638,10 @@ def plan_join(
 def rank_is_within(rank: Optional[int], top: int) -> bool:
     """排名未知、查不到或未上榜都不算进入前 top 名。"""
     return rank is not None and rank > 0 and rank <= top
+
+
+def priority_players(room_players):
+    return [player.strip() for player in room_players if player.strip() in PRIORITY_PLAYERS]
 
 
 def select_rooms(
@@ -1650,7 +1658,7 @@ def select_rooms(
     for room in rooms:
         if not watch_waiting and not room.started:
             continue
-        if any(name_matches(player, names, mode) for player in room.players):
+        if priority_players(room.players) or any(name_matches(player, names, mode) for player in room.players):
             chosen.append(room)
             continue
         matched = False
@@ -2607,7 +2615,7 @@ class CaptureMonitor:
 
     def candidates(self, rooms, matched, active, cooldown, now, starts=None, remote_until=None,
                    missing=frozenset()):
-        """补盲、前200内战、其他依次排队；各档保持原五分钟窗口。"""
+        """指定玩家、补盲、前200内战、其他依次排队；各档保持原五分钟窗口。"""
         matched = list({room.key:room for room in matched}.values())
         current = {r.key for r in rooms}
         for key in list(self.rooms):
@@ -2633,11 +2641,12 @@ class CaptureMonitor:
                 started = info.get('first_seen')
             return float(started or now)
 
-        # 补盲跨档优先，同档窗口内优先内战，再比较双方名次和。
+        # 指定玩家跨档最高，其次补盲，再次前200内战，最后其他。
         # 各档独立按5分钟窗口切组，沿用批内排名和、跨批早开局优先。
         duels = {r.key: room_is_top200_duel(r) for r in pending}
-        tiers = {r.key: (-1 if any(p.strip() in missing for p in r.players)
-                         else 0 if duels[r.key] else 1) for r in pending}
+        tiers = {r.key: (0 if priority_players(r.players)
+                         else 1 if any(p.strip() in missing for p in r.players)
+                         else 2 if duels[r.key] else 3) for r in pending}
         pending.sort(key=lambda r: (tiers[r.key], start_of(r), r.key))
         ordered = []
         index = 0
@@ -2866,6 +2875,7 @@ def remote_payload(config: dict, room: RoomInfo, writer: ReplayWriter,
     在本地 `sign_in` 后按局计算（`build_join_password`），账号密码不出本机。
     """
     focus = replay_folders(room.players, writer.targets, writer.mode)
+    focus = list(dict.fromkeys(focus + priority_players(room.players)))
     return dict(
         room=dict(key=room.key, title=room.title, join_id=room.join_id,
                   players=list(room.players),
@@ -3064,7 +3074,8 @@ async def serve(
     _max_age = config.get("join_max_room_age_seconds")
     max_room_age = JOIN_MAX_ROOM_AGE if _max_age is None else float(_max_age)
     log(
-        f"进入时间：看到开局的对局，在开局后 {min_delay / 60:g}–{max_delay / 60:g} 分钟内随机进入。"
+        f"进入时间：看到开局的对局，至少等开局满 {JOIN_MIN_ROOM_AGE / 60:g} 分钟后才允许进入"
+        f"（配置窗口 {min_delay / 60:g}–{max_delay / 60:g} 分钟只在其更长时生效）。"
         "连接前已经开始的对局，只要符合条件就立刻进入。"
     )
     if config.get("join_mode") != "plain" and not config.get("account") and not load_session().get("token"):
