@@ -59,7 +59,10 @@ def publish_cell_basis(matrix_path, matrix, groups, builds_rowid):
                 version=VERSION, generated_at=matrix['generated_at'], stamp=stamp,
                 revision=matrix['classification_revision'], builds_rowid=builds_rowid,
                 rank_membership_version=matrix.get('rank_membership_version'),
-                rank_scope=matrix['rank_scope'])))
+                rank_scope=matrix['rank_scope'],
+                seat_games={str(seat): len({item['digest'] for samples in groups.values()
+                                            for item in samples if item['first_player'] == seat})
+                            for seat in (0, 1)})))
             for (row, column), samples in groups.items():
                 archive.writestr(_key(row, column), json.dumps(samples, ensure_ascii=False))
 

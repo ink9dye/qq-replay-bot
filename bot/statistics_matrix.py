@@ -15,6 +15,13 @@ def filter_snapshot(path, matrix, rows, columns, first_player, include_samples,
                     or meta['generated_at'] != matrix['generated_at']
                     or meta['rank_scope'] != matrix['rank_scope']):
                 return None
+            if (not rows and not columns and not include_samples and first_player in (0, 1, '0', '1')
+                    and start_at is None and end_at is None):
+                games = meta.get('seat_games')
+                if isinstance(games, dict) and len(archive.filelist) == len(matrix['cells']) + 1:
+                    result = _seat_summary(matrix, first_player, games.get(str(int(first_player))))
+                    if result is not None:
+                        return result
             cells = []
             for cell in matrix['cells']:
                 row, column = cell['row'], cell['column']
@@ -56,12 +63,49 @@ def filter_result(matrix, rows=(), columns=(), first_player=None, include_sample
                           samples=sorted(samples, key=lambda s:s['recorded_at'], reverse=True))
         cells.append(result)
         selected.extend(samples)
+    return _filtered_matrix(matrix, cells, rows, columns, first_player, start_at, end_at,
+                            matrix_win_rate(selected), len(selected), len({s['digest'] for s in selected}))
+
+
+def _seat_summary(matrix, first_player, games):
+    """Use only complete seat totals and the distinct digest count from the same publication."""
+    if type(games) is not int or games < 0:
+        return None
+    first = int(first_player) == 1
+    cells = []
+    wins = losses = draws = unknown = 0
+    for cell in matrix['cells']:
+        rate = cell.get('first' if first else 'second')
+        if not isinstance(rate, dict):
+            return None
+        counts = [rate.get(name) for name in ('wins', 'losses', 'draws', 'unknown_samples')]
+        if any(type(n) is not int or n < 0 for n in counts):
+            return None
+        n = sum(counts)
+        if not n:
+            continue
+        metrics = _matrix_rate(*counts)
+        wins += counts[0]
+        losses += counts[1]
+        draws += counts[2]
+        unknown += counts[3]
+        cells.append(dict(row=cell['row'], column=cell['column'], metrics=metrics,
+                          perspectives=n, first=dict(metrics) if first else _matrix_rate(0, 0, 0, 0),
+                          second=_matrix_rate(0, 0, 0, 0) if first else dict(metrics), unknown_first=0))
+    count = wins + losses + draws + unknown
+    if games > count or bool(games) != bool(count) or games > matrix['small_games']:
+        return None
+    return _filtered_matrix(matrix, cells, (), (), first_player, None, None,
+                            _matrix_rate(wins, losses, draws, unknown), count, games)
+
+
+def _filtered_matrix(matrix, cells, rows, columns, first_player, start_at, end_at,
+                     total, perspectives, small_games):
     usage = {r['deck_type']:r['players'] for r in matrix['deck_usage']}
     return dict(matrix, cells=cells,
                 rows=deck_order({c['row'] for c in cells}, usage),
                 columns=deck_order({c['column'] for c in cells}, usage),
-                total=matrix_win_rate(selected), perspectives=len(selected),
-                small_games=len({s['digest'] for s in selected}),
+                total=total, perspectives=perspectives, small_games=small_games,
                 filters=dict(rows=list(rows), columns=list(columns),
                              first_player=first_player,
                              internal_only=matrix['filters']['internal_only'],
@@ -73,10 +117,14 @@ def matrix_win_rate(rows):
     wins = sum(r['outcome'] == 'win' for r in rows)
     losses = sum(r['outcome'] == 'loss' for r in rows)
     draws = sum(r['outcome'] == 'draw' for r in rows)
+    return _matrix_rate(wins, losses, draws, len(rows) - wins - losses - draws)
+
+
+def _matrix_rate(wins, losses, draws, unknown):
     denominator = wins + losses
     return dict(numerator=wins, denominator=denominator,
                 percentage=100 * wins / denominator if denominator else None,
-                unknown_samples=len(rows) - denominator - draws,
+                unknown_samples=unknown,
                 wins=wins, losses=losses, draws=draws)
 
 
