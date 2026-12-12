@@ -13,6 +13,13 @@
 
 ## 最近改动
 
+### 2026-12-12 QQ 卡组胜率接续、矩阵汇总与日片差量发布
+
+- 已按授权加载 Web、QQ，交付分支为 master。21 项定向测试通过，真实 1803 格先后攻逐项一致。八张指定卡入口 200，precomputed，106.914 ms，显示 6 行。先攻正常入口 200，1116.863 ms，1743 格。沿用线上统计口径，未发送测试消息。
+- 反向胜率由服务器自动查缺。qq_card_cache 0eaa2d7942e45d10、build_card_winrate_all 7e54e09b31bcff67、precompute_qq_card 7fe57cd04b7c9959，回滚 data/config-backups/reverse-backfill-20261212-2220/，仅回退分批策略用 data/config-backups/winrate-fair-20261212-2228/。
+- 另获授权的日片 statistics_daily_views 85908788997a384c，2026-12-12T22:17:47 daily_ok days=29 views=9186 bytes=3383296 mode=replace changed=29 removed=0 shared=2。回滚使用 data/config-backups/daily-delta-20261212-2203/ 原文件，随下批加载。
+- 仅回退提示时限用 data/config-backups/qq-feedback-20261212-2208/。LF SHA16 为 service 77c649b7031ed36c、qq_diagnostics 77152187d7710dde、game_winrate 121b96e066758b10、statistics_matrix 63bc36a277e32604、statistics_matrix_cell 98dc13fe88676f27、precompute_state d74e5ba4ef596fd7。回滚从 data/config-backups/frontend-20261212-2152/ 恢复 6 文件、属主 ygo:ygo，按授权重启 Web、QQ。详见[调度](docs/topics/PRECOMPUTE_SCHEDULING_20261130.md)与[QQ 卡组胜率](docs/topics/CARD_MATCHUPS_20261109.md)。
+
 ### 2026-12-12 前台优先架构、增量卡报与命名调度
 - 维护者授权正式加载和 master 交付，四服务依次重启后补采集写入协调。语法、离线事实与卡报一致性、锁竞争、健康及命名实证通过。跨入口 1 秒反馈及按消耗分配仍为设计项。
 - LF SHA16 service a04b2a18376223e7、series_naming 48a745a6cf75ccca、eligible_snapshot e8a16431fafdccbc、precompute_card_report 8666797c03b59bf2。回退按[调度专题](docs/topics/PRECOMPUTE_SCHEDULING_20261130.md)逐组撤回，不回写旧库。
@@ -57,8 +64,3 @@
 
 - 生产导出助手以真实源码字节核验签发身份，并将可续写位置与成员摘要一起提交；旧无回执半包自动重建。第13批通过实际下载和WSL输入核验，详见 CURRENT_STATE。
 - 助手 SHA16 `e02b4a49d55730cc`。回滚取 `data/config-backups/replay-export-resume-20261203/replay_pc_batch.py`，先核对当前版本；保留已签发批次、原片和其他任务改动。
-
-### 2026-12-03 录像客户端导出中断诊断
-
-- 从实发源码、批清单、归档结构与两次错误核定故障链。登录已自动恢复，导出在验证器源码符号链接及未封口的输入包处先后中断。现行生产助手 SHA16 `853a2b726879104d`。
-- 仅在内存副本复现续包报错，保留所有原片与回执。处置条件及证据见 CURRENT_STATE 与录像专题，本次无程序或生产数据回滚项。
