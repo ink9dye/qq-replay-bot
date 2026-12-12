@@ -420,6 +420,58 @@ def winrate_get(database, data_dir, now, card_name=None, *, code=None, limit=Non
     return payload, int(code)
 
 
+def _reverse_complete(payload):
+    """Background coverage, not a gate on serving a compatible older result."""
+    def counted(bucket):
+        return (isinstance(bucket, dict)
+                and all(type(bucket.get(k)) is int and bucket[k] >= 0
+                        for k in ('games', 'wins', 'losses', 'draws'))
+                and bucket['wins'] + bucket['losses'] + bucket['draws'] == bucket['games']
+                and (not bucket['games'] or type(bucket.get('rate')) in (int, float)))
+    try:
+        for block in (payload, payload['sections']['main'], payload['sections']['side']):
+            for key in ('not_used', 'opening_not'):
+                reverse = block[key]
+                if not counted(reverse['base']) or not all(
+                        counted(reverse['order'][seat]) for seat in ('first', 'second', 'unknown')):
+                    return False
+            primary = payload if block is payload else block['used']
+            for arm in (primary, block['opening']):
+                for table in ('matchups', 'popular_matchups'):
+                    rows = arm[table]['rows']
+                    if not isinstance(rows, list) or any(not counted(row['other']) for row in rows):
+                        return False
+    except (KeyError, TypeError):
+        return False
+    return True
+
+
+def winrate_archive_status(database, code, now, rank_version=None):
+    """Both actual projections must be complete. Never count a reader fallback as backfill."""
+    from .card_winrate import SCHEMA
+    item = _load_winrate(winrate_path(database, code))
+    if not item:
+        return 'missing'
+    if item.get('version') != VERSION or item.get('code') != code:
+        return 'invalid'
+    for key in ('payload', 'payload20'):
+        payload = item.get(key)
+        if not isinstance(payload, dict) or payload.get('schema') != SCHEMA or not _reverse_complete(payload):
+            return 'incomplete'
+    capacity = (item['payload20'].get('matchups') or {}).get('limit', 20)
+    if type(capacity) is not int or capacity < 20:
+        return 'incomplete'
+    if item['payload'].get('rank_membership_version') != item['payload20'].get('rank_membership_version'):
+        return 'invalid'
+    payload, _ = winrate_get(database, Path(database).parent, now, code=code, _item=item,
+                             allow_stale=rank_version is not None)
+    if payload is None:
+        return 'expired_or_incompatible'
+    if rank_version is not None and payload.get('rank_membership_version') != rank_version:
+        return 'rank_refresh'
+    return 'complete'
+
+
 def winrate_put(database, code, payload, now, payload20=None, *, allow_stale=False):
     """写入胜率档案；payload 不能 JSON 序列化时静默跳过。"""
     from .statistics_rank_scope import membership_matches

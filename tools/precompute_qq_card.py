@@ -151,18 +151,7 @@ def _expanded_codes(database, meta, now):
 
 
 def _fresh_archive(qq_card_cache, database, code, now):
-    rank_version = None
-    item = qq_card_cache._load_winrate(qq_card_cache.winrate_path(database, code))
-    if not item or not isinstance(item.get('payload20'), dict):
-        return False
-    for key in ('payload', 'payload20'):
-        payload, _ = qq_card_cache.winrate_get(database, Path(database).parent, now,
-            code=code, payload_key=key, _item=item)
-        if payload is None:
-            return False
-        if rank_version is not None and payload.get('rank_membership_version') != rank_version:
-            return False
-    return True
+    return qq_card_cache.winrate_archive_status(database, code, now) == 'complete'
 
 
 def publish_card_projection(database, data_dir, meta, code, now):

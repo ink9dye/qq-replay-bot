@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import sqlite3
@@ -75,18 +76,77 @@ def guard():
     return None
 
 
-def _fresh(database, code, now, rank_version=None):
-    item = qq_card_cache._load_winrate(qq_card_cache.winrate_path(database, code))
-    if not item or not isinstance(item.get('payload20'), dict):
-        return False
-    for key in ('payload', 'payload20'):
-        payload, _ = qq_card_cache.winrate_get(database, Path(database).parent, now,
-            code=code, payload_key=key, _item=item)
-        if payload is None:
-            return False
-        if rank_version is not None and payload.get('rank_membership_version') != rank_version:
-            return False
-    return True
+def _plan(database, cards, now, current, *, stale_basis=False):
+    needs, refresh, counts = [], [], Counter()
+    for code in cards:
+        status = qq_card_cache.winrate_archive_status(database, code, now, current)
+        counts[status] += 1
+        if status == 'rank_refresh':
+            if not stale_basis:
+                refresh.append(code)
+        elif status != 'complete':
+            needs.append(code)
+    return needs + refresh, counts
+
+
+def _fact_batches(cards, limit, basis, build_map, index, *, pair_budget=512):
+    """Bound each read by estimated raw keys as well as the existing card cap."""
+    if not cards:
+        return
+    yield cards[:1]  # Publish one result before preparing the rest of the hot list.
+    if len(cards) == 1:
+        return
+    populations = Counter(row['build'] for row in basis)
+    costs = Counter()
+    for build, count in populations.items():
+        for member, copies in build_map.get(build, {}).items():
+            if copies > 0:
+                info = index.get(member)
+                key, width = (info[0], len(info[1])) if info else (member, 1)
+                costs[key] += count * width
+    part, n = [], 0
+    for code in cards[1:]:
+        info = index.get(code)
+        cost = max(1, costs[info[0] if info else code])
+        if part and (len(part) >= max(1, limit) or n + cost > pair_budget):
+            yield part
+            part, n = [], 0
+        part.append(code)
+        n += cost
+    if part:
+        yield part
+
+
+def _chunk_facts(db, codes, basis, build_map):
+    """Probe exact carried keys, including all aliases of a carried identity."""
+    members = {alias: info['canonical_card'] for info in codes.values() for alias in info['codes']}
+    aliases = {info['canonical_card']: info['codes'] for info in codes.values()}
+    selected = {code: [] for code in aliases}
+    def keys():
+        for row in basis:
+            totals = {}
+            for code, copies in build_map.get(row['build'], {}).items():
+                if code in members:
+                    canonical = members[code]
+                    totals[canonical] = totals.get(canonical, 0) + copies
+            for canonical, n in totals.items():
+                if n > 0:
+                    selected[canonical].append(dict(row, copies=n))
+                    for member in aliases[canonical]:
+                        yield row['digest'], row['player'], member
+    db.execute('CREATE TEMP TABLE IF NOT EXISTS winrate_keys('
+               'digest TEXT, player TEXT, code INTEGER, PRIMARY KEY(digest,player,code)) WITHOUT ROWID')
+    db.execute('DELETE FROM winrate_keys')
+    db.executemany('INSERT OR IGNORE INTO winrate_keys VALUES (?,?,?)', keys())
+    by_card = {}
+    for row in db.execute(
+            'SELECT f.digest,f.player,f.code,f.drawn,f.used,f.used_after_draw,f.appeared,'
+            'f.draw_count,f.initial_count,f.use_count,f.appearance_count '
+            'FROM winrate_keys k CROSS JOIN stat_card_facts f '
+            "WHERE f.digest=k.digest AND f.player=k.player AND f.code=k.code AND f.partition='main'"):
+        canonical = members[row['code']]
+        by_card.setdefault(canonical, []).append(dict(row, canonical=canonical))
+    return selected, by_card
 
 
 def merge_rows(rows):
@@ -168,7 +228,7 @@ def main():
         precompute_state.write(TASK, 'blocked', priority=PRIORITY,
                                reason=reason or 'max_seconds')
         return 75
-    snap = qq_winrate_basis.load(args.database, now)
+    snap = qq_winrate_basis.load(args.database, now, allow_stale=not args.force)
     if snap is None:
         precompute_state.write(TASK, 'blocked', priority=PRIORITY, reason='basis_unavailable')
         return 75
@@ -177,12 +237,14 @@ def main():
         db.row_factory = sqlite3.Row
         from bot.statistics_rank_scope import membership_version
         rank_version = snap['meta']['rank_membership_version']
-        if snap is None:
-            basis = cw._basis(db, replay_root, now)
-            decks = cw._popular_decks(db, replay_root, now)
-        else:
-            basis = snap['rows']
-            decks = snap.get('popular') or []
+        current_rank = membership_version(db)
+        if not current_rank:
+            precompute_state.write(TASK, 'blocked', priority=PRIORITY, reason='rank_unavailable')
+            return 75
+        stale_basis = current_rank != rank_version
+        basis = snap['rows']
+        decks = snap.get('popular') or []
+        data_time = min(now, snap['built_at'])
         index, version, status = reference(db)
         builds = sorted({row['build'] for row in basis})
         build_map = {}
@@ -198,7 +260,18 @@ def main():
             order = card_order(args.database, index)
             order.extend(rank_rest(build_map, index, set(order)))
             cards = order[:args.limit] if args.limit else order
-        cards = [code for code in cards if args.force or not _fresh(args.database, code, now, rank_version)]
+        coverage = Counter()
+        if not args.force:
+            applicable = {index.get(code, (code,))[0] for builds in build_map.values()
+                          for code, copies in builds.items() if copies > 0}
+            cards = [code for code in cards if code in applicable]
+            cards, coverage = _plan(args.database, cards, now, current_rank, stale_basis=stale_basis)
+            emit('archive_coverage', **coverage, eligible=sum(coverage.values()),
+                 stale_basis=stale_basis, scheduled=len(cards))
+            if not cards and stale_basis and coverage['rank_refresh']:
+                precompute_state.write(TASK, 'blocked', priority=PRIORITY,
+                                       reason='rank_membership_changed', remaining=coverage['rank_refresh'])
+                return 75
         if not cards:
             precompute_state.write(TASK, 'idle', priority=PRIORITY, total=0, remaining=0)
             emit('batch_done', done=0, skipped=0, failed=0, total=0)
@@ -206,14 +279,11 @@ def main():
         precompute_state.write(TASK, 'running', priority=PRIORITY,
                                total=len(cards), remaining=len(cards))
         emit('batch_start', cards=len(cards), builds=len(build_map))
-        db.execute('CREATE TEMP TABLE sel(digest TEXT, player TEXT, PRIMARY KEY(digest,player))')
-        db.executemany('INSERT OR IGNORE INTO sel VALUES(?,?)',
-                       [(row['digest'], row['player']) for row in basis])
-        opponents = _opponent_rows(db, {row['digest'] for row in basis})
+        opponents = _opponent_rows(db, {row['digest'] for row in basis}, views=basis)
         baselines = cw._baselines(basis)
         done = skipped = failed = 0
-        for start in range(0, len(cards), max(1, args.chunk)):
-            chunk = cards[start:start + max(1, args.chunk)]
+        batches = _fact_batches(cards, args.chunk, basis, build_map, index)
+        for start, chunk in enumerate(batches):
             if time.monotonic() - started > args.max_seconds:
                 precompute_state.write(TASK, 'blocked', priority=PRIORITY, reason='max_seconds',
                                        total=len(cards), remaining=len(cards) - done,
@@ -223,7 +293,7 @@ def main():
             reason = None if args.force else guard()
             if start and precompute_state.waiting_higher_priority(PRIORITY, task=TASK):
                 reason = 'higher_priority_waiting'
-            if membership_version(db) != rank_version:
+            if membership_version(db) != current_rank:
                 reason = 'rank_membership_changed'
             if reason:
                 precompute_state.write(TASK, 'blocked', priority=PRIORITY, reason=reason,
@@ -231,26 +301,12 @@ def main():
                                        seconds=time.monotonic() - started)
                 emit('batch_wait', reason=reason, done=done, total=len(cards))
                 return 75
-            infos = {}
-            codes = set()
-            for code in chunk:
-                info = identity(db, code)
-                infos[code] = info
-                codes.update(info['codes'])
-            code_canonical = {member: info['canonical_card']
-                              for info in infos.values() for member in info['codes']}
-            marks = ','.join('?' for _ in codes)
-            facts_by_card = {}
-            rows = db.execute(
-                f'SELECT f.digest,f.player,f.code,f.drawn,f.used,f.used_after_draw,f.appeared,'
-                f'f.draw_count,f.initial_count,f.use_count,f.appearance_count '
-                f'FROM stat_card_facts f WHERE f.partition=? AND f.code IN ({marks}) '
-                f'AND EXISTS(SELECT 1 FROM sel s WHERE s.digest=f.digest AND s.player=f.player)',
-                ['main', *codes]).fetchall()
-            for row in rows:
-                canonical = code_canonical[row['code']]
-                facts_by_card.setdefault(canonical, []).append(
-                    dict(row, canonical=canonical))
+            if time.time() - data_time > qq_winrate_basis.MAX_AGE:
+                precompute_state.write(TASK, 'blocked', priority=PRIORITY, reason='basis_expired',
+                                       total=len(cards), remaining=len(cards) - done)
+                return 75
+            infos = {code: identity(db, code) for code in chunk}
+            selected_by_card, facts_by_card = _chunk_facts(db, infos, basis, build_map)
             for code in chunk:
                 if time.monotonic() - started > args.max_seconds:
                     precompute_state.write(TASK, 'blocked', priority=PRIORITY, reason='max_seconds',
@@ -266,13 +322,7 @@ def main():
                     emit('batch_wait', reason=reason, done=done, total=len(cards))
                     return 75
                 info = infos[code]
-                wanted = set(info['codes'])
-                selected = []
-                for row in basis:
-                    copies = build_map.get(row['build']) or {}
-                    total = sum(copies.get(member, 0) for member in wanted)
-                    if total > 0:
-                        selected.append(dict(row, copies=total))
+                selected = selected_by_card[info['canonical_card']]
                 if not selected:
                     skipped += 1
                     continue
@@ -281,13 +331,26 @@ def main():
                 name = card_name(args.database, code, db)
                 payload5, payload20 = build_payload(db, replay_root, now, code, info, selected,
                                                     facts, opponents, decks, baselines, name, rank_version)
+                payload5['generated_at'] = payload20['generated_at'] = data_time
+                if not (qq_card_cache._reverse_complete(payload5) and qq_card_cache._reverse_complete(payload20)):
+                    failed += 1
+                    emit('archive_incomplete', code=code)
+                    continue
                 if not args.dry_run:
-                    if not qq_card_cache.winrate_put(args.database, code, payload5, now, payload20=payload20):
+                    if not qq_card_cache.winrate_put(args.database, code, payload5, now,
+                                                     payload20=payload20, allow_stale=True):
                         failed += 1
                         continue
                 done += 1
                 emit('batch_ok', code=code, selected=len(selected),
                      seconds=round(time.monotonic() - started, 1))
+        deferred = coverage['rank_refresh'] if stale_basis and not args.force else 0
+        if failed or deferred:
+            reason = 'archive_failed' if failed else 'rank_membership_changed'
+            precompute_state.write(TASK, 'blocked', priority=PRIORITY, reason=reason,
+                                   total=len(cards)+deferred, remaining=failed+deferred)
+            emit('batch_wait', reason=reason, done=done, failed=failed, deferred=deferred)
+            return 75
         precompute_state.write(TASK, 'idle', priority=PRIORITY, total=len(cards), remaining=0,
                                seconds=time.monotonic() - started)
         emit('batch_done', done=done, skipped=skipped, failed=failed, total=len(cards),
