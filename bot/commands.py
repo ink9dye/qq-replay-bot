@@ -107,6 +107,10 @@ def parse_command(text: str, *, now: Optional[datetime] = None) -> dict:
         if len(player) > 100:
             return {"op": "error", "message": "格式：换备 [玩家名]，玩家名最多100字。"}
         return {"op": "side_plan", "player": player or None}
+    if head == "卡组胜率":
+        if len(rest) not in (1, 2) or any(len(name) > 100 for name in rest):
+            return {"op": "error", "message": '格式：卡组胜率 我方卡组 [对方卡组]，含空格的名称请加英文双引号。'}
+        return {"op": "deck_winrate", "decks": rest}
     if head in ("胜率", "对局胜率"):
         player = " ".join(rest).strip()
         if len(player) > 100:
@@ -261,6 +265,8 @@ def parse_command(text: str, *, now: Optional[datetime] = None) -> dict:
         keyword = " ".join(rest).strip()
         if len(keyword) > 100:
             return {"op": "error", "message": "卡组关键词最多100字。"}
+        if rest and rest[0].casefold() in ('额外', '额外卡', 'extra'):
+            return dict(op='top100_hot_cards', mode='extra', keyword=' '.join(rest[1:]).strip())
         if keyword.casefold() == 'side':
             return {"op": "top100_hot_cards", "mode": "side", "keyword": ""}
         return {"op": "top100_hot_cards", "mode": "main", "keyword": keyword}

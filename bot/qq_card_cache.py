@@ -2,7 +2,7 @@
 """QQ 卡片快照：前百人口 + 构筑卡量，任意卡毫秒级算使用量/流向。
 
 只读业务库，只写 data/cache 下的快照与胜率档案；读取端命中就用，
-缺失/过期/名册变化一律回原有实时路径，不改变统计口径。
+保留期内复用快照自己的成员，名册变化由后台刷新；缺失/过期回原有实时路径。
 """
 from __future__ import annotations
 
@@ -138,7 +138,7 @@ def snapshot_status(database):
                 age=round(time.time() - float(meta.get('built_at') or 0), 1))
 
 
-def _copies_by_build(db, builds):
+def _copies_by_build(db, builds, partition='main'):
     result = {}
     builds = sorted({str(build) for build in builds if build})
     for start in range(0, len(builds), 400):
@@ -147,7 +147,7 @@ def _copies_by_build(db, builds):
         for row in db.execute(
                 'SELECT build, code, SUM(copies) AS copies FROM stat_build_cards '
                 'WHERE partition=? AND build IN (%s) GROUP BY build, code' % slots,
-                ['main', *chunk]):
+                [partition, *chunk]):
             result.setdefault(str(row['build']), {})[str(int(row['code']))] = int(row['copies'] or 0)
     return result
 
@@ -202,6 +202,21 @@ def _top_codes(people, latest, copies, limit=50):
     return [int(code) for code, _total in ordered[:limit]]
 
 
+def _extra_counts(db, latest):
+    builds = [r.get('build') for r in latest.values() if r and r.get('extra_complete') == 1]
+    return _canonicalize(db, _copies_by_build(db, builds, 'extra'))
+
+
+def extra_inputs(database, meta):
+    """Older snapshots carry the selected build IDs. Read only those, never today's roster."""
+    if 'extra_copies' in meta:
+        return meta['extra_copies'], meta.get('canonical_map') or {}
+    with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('BEGIN')
+        return _extra_counts(db, meta['latest'])
+
+
 def build_snapshot(database, data_dir, now, *, limit=50):
     """构建快照；返回 meta。由 tools/precompute_qq_card.py 调用。"""
     from .card_usage_pie import _latest_sessions, _selected_sessions
@@ -221,6 +236,8 @@ def build_snapshot(database, data_dir, now, *, limit=50):
                       for person in people)
         raw_copies = _copies_by_build(db, builds)
         copies, mapping = _canonicalize(db, raw_copies)
+        extra_copies, extra_map = _extra_counts(db, latest)
+        mapping.update(extra_map)
         from .statistics_card_names import index as card_index
         names, code_names = _name_maps(card_index(Path(data_dir)), copies, mapping)
         top_codes = _top_codes(people, latest, copies, limit=limit)
@@ -234,7 +251,7 @@ def build_snapshot(database, data_dir, now, *, limit=50):
     roster = basis.get('roster') or {}
     source_max = max((float(row.get('recorded_at') or 0) for row in latest.values()), default=0.0)
     meta = dict(version=VERSION, built_at=float(now), people=people, latest=latest,
-                sessions=dict(usage=usage, flow=flow), copies=copies,
+                sessions=dict(usage=usage, flow=flow), copies=copies, extra_copies=extra_copies,
                 canonical_map=mapping, names=names, code_names=code_names,
                 top_codes=top_codes,
                 roster_members=list(members), roster_version=roster.get('version'),
@@ -254,13 +271,13 @@ def write_snapshot(database, meta):
 
 
 def ensure_snapshot(database, data_dir, now):
-    """Fill the original shared snapshot once; never bypass the batch/resource guard."""
-    meta = load_snapshot(database, now)
+    """Serve an in-age snapshot first; guard only genuinely missing snapshot builds."""
+    meta = load_snapshot(database, now, allow_stale=True)
     if meta is not None:
         return meta
     with _BUILD_LOCK:
         now = max(float(now), time.time())
-        meta = load_snapshot(database, now)
+        meta = load_snapshot(database, now, allow_stale=True)
         if meta is not None:
             return meta
         from .eligible_snapshot import resource_state
@@ -280,7 +297,7 @@ def ensure_snapshot(database, data_dir, now):
                     raise ValueError('统计数据正在后台更新，请稍后再试。') from None
             # A different process may have published before this slot was acquired.
             now = max(float(now), time.time())
-            meta = load_snapshot(database, now)
+            meta = load_snapshot(database, now, allow_stale=True)
             if meta is not None:
                 return meta
             previous = snapshot_meta(database) or {}
@@ -318,13 +335,21 @@ def inputs_for(database, data_dir, now, card_name=None, *, code=None, _meta=None
         else:
             # 本地卡库按最小卡号兜底；不查 stat_build_cards，避免逐次全表扫描。
             canonical, name = resolve_card(data_dir, card_name)
+    from .card_usage_pie import is_extra
+    sessions = meta.get('sessions') or {}
+    source = meta.get('copies') or {}
+    canonical = int((meta.get('canonical_map') or {}).get(str(canonical), canonical))
+    if is_extra(data_dir, canonical) or any(str(canonical) in c for c in meta.get('extra_copies', {}).values()):
+        source, mapping = extra_inputs(database, meta)
+        canonical = int(mapping.get(str(canonical), canonical))
+        sessions = dict(sessions, partition='extra')
     copies = {}
-    for build, counts in (meta.get('copies') or {}).items():
+    for build, counts in source.items():
         total = int(counts.get(str(canonical), 0))
         if total:
             copies[str(build)] = total
     return (int(canonical), name, meta.get('latest') or {}, meta.get('people') or [],
-            meta.get('sessions') or {}, copies)
+            sessions, copies)
 
 
 def _load_winrate(path):

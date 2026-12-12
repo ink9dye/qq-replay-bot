@@ -232,3 +232,138 @@ def message(payload, *, now=None):
     if notes:
         lines.append(note(" · ".join(notes)))
     return "\n".join(lines)
+
+
+def _deck_stats(views, own, opponents):
+    from collections import defaultdict
+    groups = defaultdict(dict)
+    for row, deck, player in views:
+        if row['deck_type'] != own or deck not in opponents:
+            continue
+        session = row.get('observed_session_id')
+        no = row.get('observed_game_no')
+        if not session or not isinstance(no, int) or no < 1:
+            continue
+        if not (row.get('observed_identity_confirmed') or row.get('observed_captured_from_start')):
+            continue
+        # Both views of a mirror count once, with a consistent perspective.
+        if own == deck and row['player'] >= player:
+            continue
+        games = groups[session, row['player'], player, deck]
+        games.setdefault(no, {})[row['digest']] = row
+    stats = {name: {key: _new_bucket() for key in ('match', *dict(_SECTION_LABELS))}
+             for name in opponents}
+    for (_, _, _, deck), games in groups.items():
+        if any(len(rows) != 1 for rows in games.values()):
+            continue
+        buckets = stats[deck]
+        total = _new_bucket()
+        for no, rows in games.items():
+            row = next(iter(rows.values()))
+            outcome = row['outcome']
+            if outcome not in ('win', 'loss', 'draw'):
+                continue
+            _add(total, outcome)
+            seat = row['first_player']
+            if seat in (0, 1):
+                key = ('main' if no == 1 else 'side') + ('_first' if seat else '_second')
+                _add(buckets[key], outcome)
+        if total['wins'] != total['losses']:
+            _add(buckets['match'], 'win' if total['wins'] > total['losses'] else 'loss')
+    return stats
+
+
+def _deck_text(own, target, popular, stats):
+    def rate(bucket):
+        n, w = bucket['games'], bucket['wins']
+        return f'{100*w/n:.1f}%（{w}/{n}）' if n else '暂无样本'
+    lines = [own + (' 对 ' + target if target else '') + '｜前200内战']
+    if target:
+        for key, label in (('match', '大局'), *_SECTION_LABELS):
+            lines.append(label + ' ' + rate(stats[target][key]))
+        if own == target:
+            lines.append('镜像按玩家名排序取一方，每场仅计一次。')
+    else:
+        lines.append('前百饼图热门对手 · 大局胜率')
+        for name in popular[:POPULAR_LIMIT]:
+            lines.append(name + ' ' + rate(stats[name]['match']))
+        eligible = [(name, stats[name]['match']) for name in popular
+                    if name != own and stats[name]['match']['games'] >= 10]
+        if eligible:
+            name, bucket = min(eligible, key=lambda t: (
+                t[1]['wins']/t[1]['games'], -t[1]['games'], t[0]))
+            lines.append('最低（非镜像，≥10大局）\n' + name + ' ' + rate(bucket))
+        else:
+            lines.append('最低：暂无满10大局的非镜像对手。')
+    return '\n'.join(lines)
+
+
+def deck_reply(database, replay_root, now, decks):
+    """Read only the same eligible snapshot used by the web matrix."""
+    from . import qq_profile_cache as cache
+    from .card_search import normalize
+    from .card_series import reference
+    from .card_statistics import Filters
+    from .eligible_snapshot import report_basis
+    from .statistics_matrix import matching_views
+    from .statistics_rank_scope import population_scope
+    from .reply_format import BEIJING
+    from datetime import datetime
+    import json
+    data = Path(database).parent
+    unavailable = '前200内战数据暂不可用，请稍后再试。'
+    def stamp(ts):
+        return datetime.fromtimestamp(ts, BEIJING).strftime('%m-%d %H:%M')
+    try:
+        popular = []
+        pie_time = None
+        if len(decks) == 1:
+            from .statistics_pie_image import _meta_path, _read_meta
+            pie_time = _meta_path(database).stat().st_mtime
+            pie = _read_meta(database)
+            if not pie or not 0 <= now - pie_time <= 10800:
+                return '前百饼图暂不可用，请稍后再试。'
+            popular = list(dict.fromkeys(item['name'] for item in pie['items']
+                           if item['count'] > 0 and item['name'] not in ('未识别', '其他', '')))
+            if not popular:
+                return '前百饼图暂无详细卡组。'
+        with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro',
+                                     uri=True, timeout=2)) as db, population_scope('200','200') as scope:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN')
+            basis = report_basis(db, replay_root, now, Filters(), reference(db),
+                                 build_missing=False, include_card_sets=False)
+            if not basis:
+                return unavailable
+            names = {r['deck_type'] for r in basis['views'] if r.get('deck_type')} - {'未识别'}
+            resolved = []
+            for term in decks:
+                key = normalize(term)
+                hits = sorted((n for n in names if key in normalize(n)), key=lambda n: (len(n), n))
+                exact = [n for n in hits if normalize(n) == key]
+                if len(exact) == 1:
+                    hits = exact
+                if not hits:
+                    return f'前200内战未找到「{term}」，请换卡组名片段。'
+                if len(hits) > 1:
+                    return f'「{term}」匹配多个详细卡组，请补全名称：\n' + '\n'.join(hits[:8])
+                resolved.append(hits[0])
+            own = resolved[0]
+            target = resolved[1] if len(resolved) == 2 else None
+            built = basis['snapshot']['built_at']
+            identity = [built, scope.get('rank_membership_version'), pie_time]
+            key = json.dumps(resolved, ensure_ascii=False)
+            cached = cache.load_section(data, key, 'deck_winrate', now, max_age=21600)
+            if cached and cached.get('identity') == identity and cached.get('text'):
+                return cached['text']
+            stats = _deck_stats(matching_views(db, basis), own, [target] if target else popular)
+        text = _deck_text(own, target, popular, stats) + '\n内战数据 ' + stamp(built)
+        if pie_time:
+            text += ' · 饼图更新 ' + stamp(pie_time)
+        try:
+            cache.save_section(data, key, 'deck_winrate', dict(identity=identity, text=text), built)
+        except OSError:
+            pass
+        return text
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+        return unavailable

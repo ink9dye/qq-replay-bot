@@ -125,7 +125,12 @@ def _selected_sessions(views, latest):
     return grouped
 
 
-def _main_copies(db, builds, codes):
+def is_extra(data_dir, code):
+    from .statistics_card_report import _partition_for
+    return _partition_for(code, _card_index(data_dir), 'auto') == 'extra'
+
+
+def _main_copies(db, builds, codes, partition='main'):
     """这些构筑里该卡在主卡分区的张数；换备换入的牌在第 2/3 局也算 main。"""
     builds = sorted({b for b in builds if b})
     if not builds or not codes:
@@ -137,8 +142,8 @@ def _main_copies(db, builds, codes):
         slots = ','.join('?' for _ in chunk)
         for row in db.execute(
                 'SELECT build, SUM(copies) AS copies FROM stat_build_cards '
-                f"WHERE partition='main' AND code IN ({marks}) AND build IN ({slots}) "
-                'GROUP BY build', [*codes, *chunk]):
+                f"WHERE partition=? AND code IN ({marks}) AND build IN ({slots}) "
+                'GROUP BY build', [partition, *codes, *chunk]):
             result[row['build']] = int(row['copies'] or 0)
     return result
 
@@ -184,7 +189,12 @@ def load_card_inputs(database, data_dir, now, card_name, *, usage, flow, code=No
         builds = {row.get('build') for group in sessions.values()
                   for rows in group.values() for row in rows}
         builds.update((latest.get(person['player']) or {}).get('build') for person in people)
-        copies = _main_copies(db, builds, codes)
+        if is_extra(data_dir, code):
+            sessions['partition'] = 'extra'
+            builds = {r.get('build') for r in latest.values() if r and r.get('extra_complete') == 1}
+            copies = _main_copies(db, builds, codes, 'extra')
+        else:
+            copies = _main_copies(db, builds, codes)
     return code, name, latest, people, sessions, copies
 
 
@@ -192,6 +202,21 @@ def collect(database, data_dir, now, card_name=None, *, code=None, load_inputs=N
     inputs = (load_inputs() if load_inputs is not None else
               load_card_inputs(database, data_dir, now, card_name, usage=True, flow=False, code=code))
     code, name, latest, people, all_sessions, copies = inputs
+    if all_sessions.get('partition') == 'extra':
+        records = []
+        dist = dict.fromkeys(range(4), 0)
+        for person in people:
+            row = latest.get(person['player']) or {}
+            if row.get('extra_complete') != 1 or not row.get('build'):
+                continue
+            count = copies.get(row['build'], 0)
+            dist[min(count, 3)] += 1
+            records.append(dict(player=person['player'], deck=person.get('deck_type') or '未分类', extra=count))
+        if not records:
+            raise ValueError('暂无完整的首局额外卡组记录')
+        return dict(code=code, name=name, partition='extra', current=len(records),
+                    total_players=len(people), records=records, extra_dist=dist,
+                    extra_used=len(records)-dist[0], extra_total=sum(r['extra'] for r in records))
     sessions = all_sessions['usage']
     records = []
     for person in people:
@@ -246,7 +271,7 @@ def load_hot_card_population(database, data_dir, now):
     return qq_card_cache.ensure_snapshot(database, data_dir, now)
 
 
-def _iter_hot_card_inputs(database, data_dir, now, *, players=None, snapshot=None):
+def _iter_hot_card_inputs(database, data_dir, now, *, players=None, snapshot=None, extra=False):
     wanted = None if players is None else {str(player).strip() for player in players}
     if wanted is not None and not wanted:
         return
@@ -266,18 +291,27 @@ def _iter_hot_card_inputs(database, data_dir, now, *, players=None, snapshot=Non
             builds.update(row.get('build') for row in usage.get(player) or []
                           if (row.get('observed_game_no') or 0) > 1)
     all_copies = meta.get('copies') or {}
+    if extra:
+        from .qq_card_cache import extra_inputs
+        all_copies, _ = extra_inputs(database, meta)
+        sessions = dict(sessions, partition='extra')
+        builds = {latest[p['player']]['build'] for p in people
+                  if (latest.get(p['player']) or {}).get('extra_complete') == 1}
+        names = _card_index(data_dir)
     candidates = {int(code) for build in builds
                   for code, count in (all_copies.get(str(build)) or {}).items() if int(count) > 0}
     for canonical in sorted(candidates):
         copies = {str(build): int(counts[str(canonical)]) for build, counts in all_copies.items()
                   if int(counts.get(str(canonical), 0)) > 0}
         name = (meta.get('code_names') or {}).get(str(canonical)) or ('#%d' % canonical)
+        if extra and name.startswith('#'):
+            name = (names.get(str(canonical)) or {}).get('cn_name') or name
         yield canonical, name, latest, people, sessions, copies
 
 
-def collect_many(database, data_dir, now, *, players=None, snapshot=None):
+def collect_many(database, data_dir, now, *, players=None, snapshot=None, extra=False):
     """Yield the same usage payload per card from one shared population read."""
-    for inputs in _iter_hot_card_inputs(database, data_dir, now, players=players, snapshot=snapshot):
+    for inputs in _iter_hot_card_inputs(database, data_dir, now, players=players, snapshot=snapshot, extra=extra):
         yield collect(database, data_dir, now, load_inputs=lambda: inputs)
 
 
@@ -285,7 +319,7 @@ def collect_hot_cards(database, data_dir, now, *, mode='main', players=None, sna
     """Rank existing usage payloads; do not retain all per-card player records."""
     import heapq
 
-    if mode not in ('main', 'side'):
+    if mode not in ('main', 'side', 'extra'):
         raise ValueError('invalid_hot_card_mode')
 
     def key(payload):
@@ -293,7 +327,7 @@ def collect_hot_cards(database, data_dir, now, *, mode='main', players=None, sna
         return (-used / payload['current'], -payload[mode + '_total'] / used, payload['code'])
 
     payloads = (payload for payload in collect_many(
-        database, data_dir, now, players=players, snapshot=snapshot)
+        database, data_dir, now, players=players, snapshot=snapshot, extra=mode == "extra")
         if any(row[mode] > 0 for row in payload['records']))
     return heapq.nsmallest(limit, payloads, key=key)
 
@@ -303,7 +337,7 @@ def hot_card_messages(payloads, *, mode='main', deck=None):
     if not payloads:
         return []
     title = f'{deck} · 热卡' if deck else '前百 · 热卡'
-    label = '备牌Side' if mode == 'side' else '主卡'
+    label = {'side':'备牌Side', 'main':'主卡', 'extra':'首局额外'}[mode]
     current = payloads[0]['current']
     pages = []
     for start in range(0, len(payloads), 10):
@@ -325,7 +359,9 @@ def hot_card_messages(payloads, *, mode='main', deck=None):
             if deck and current < 3:
                 lines.append('注：该卡组样本不足')
         if end == len(payloads):
-            if deck:
+            if mode == 'extra':
+                lines.append('注：只统计首局额外卡表完整的玩家')
+            elif deck:
                 lines.append('注：发「前百热卡」看全前百主卡，「前百热卡 side」看全前百备牌')
             elif mode == 'side':
                 lines.append('注：发「前百热卡」看主卡，「前百热卡 卡组名」看单个卡组')
@@ -373,6 +409,20 @@ def render(database, data_dir, now, card_name, *, load_inputs=None):
         fonts = (_font(24), _font(17), _font(22, bold=True))
         palette = ['#AAB5C4', '#4E79A7', '#59A14F', '#E15759', '#B07AA1']
         unknown_color = '#D9DEE7'
+        if payload.get('partition') == 'extra':
+            image = image.crop((0, 0, 960, 680))
+            draw = ImageDraw.Draw(image)
+            items = [(f'{k}张', v, palette[k]) for k,v in payload['extra_dist'].items()]
+            _pie(draw, items, '首局额外投入（人数）', (480,370), fonts)
+            title = f"前100使用量 · {payload['name']}（{payload['code']:08d}）"
+            size = 29
+            while size > 12 and draw.textlength(title, font=_font(size, bold=True)) > 920:
+                size -= 1
+            _center_text(draw, 480, 35, title, _font(size, bold=True), '#222222')
+            _center_text(draw, 480, 632, f"携带 {payload['extra_used']}/{payload['current']} 人 · 仅统计完整首局额外卡表", fonts[1], '#52647A')
+            output = io.BytesIO()
+            image.save(output, format='PNG', compress_level=3)
+            return output.getvalue(), payload
         unknown = payload['side_unknown']
         def items(dist):
             return [(f'{key}张', dist[key], palette[key]) for key in (0, 1, 2, 3)]
