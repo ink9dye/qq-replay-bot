@@ -119,7 +119,7 @@ def phase(name):
         parent_span.reset(token)
 
 
-def observe(name):
+def observe(name, *, foreground=True):
     def decorate(function):
         if inspect.iscoroutinefunction(function):
             @functools.wraps(function)
@@ -132,7 +132,7 @@ def observe(name):
                     token = reply_role.set('result') if timing is not None else None
                     outcome = 'ok'
                     try:
-                        with precompute_state.foreground_activity(enabled=timing is not None), phase(name):
+                        with precompute_state.foreground_activity(enabled=foreground and timing is not None), phase(name):
                             return await function(*args, **kwargs)
                     except BaseException as exc:
                         outcome = 'cancelled' if isinstance(exc, asyncio.CancelledError) else 'error'

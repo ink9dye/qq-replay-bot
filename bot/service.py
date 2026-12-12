@@ -133,7 +133,7 @@ SLOW_COMMAND_HINTS = {
     "card_search": "查卡中，完成后把结果发到这里。",
     "top100_deck": "前百构筑请求已收到，按顺序处理；完成后把结果发到这里。",
     "side_plan": "换备统计中，约几秒…",
-    "deck_winrate": "正在读取前200内战胜率…",
+    "deck_winrate": "正在读取前200内战胜率，数据刷新期间会等待更新，完成后发到这里。",
     "game_winrate": "胜率统计中，约几秒…",
 }
 
@@ -2061,11 +2061,18 @@ class BotService:
         if hint and self.authorized(user_id) and (
                 parsed_command.get('op') != 'stats_page'
                 or self._statistics_allowed(user_id, conversation)):
+            op = parsed_command.get('op')
+            quick = op in ('card_usage', 'card_flow', 'card_winrate', 'card_profile',
+                           'game_counts', 'deck_winrate', 'game_winrate', 'side_plan')
+            # Card and matchup replies can spend most of the first second in OneBot.
+            window = .020 if op in ('card_usage', 'card_flow', 'card_winrate', 'deck_winrate') else .120
+            job = self._deck_winrate_job if op == 'deck_winrate' else self._slow_text_job
             await self._start_job_with_feedback(
-                self._slow_tasks, receiver, send, None if parsed_command.get('op') == 'card_search' else hint,
-                lambda result_send, result_forward: self._slow_text_job(
+                self._slow_tasks, receiver, send, None if op == 'card_search' else hint,
+                lambda result_send, result_forward: job(
                     user_id, text, conversation, receiver, result_send, result_forward, event.get('self_id')),
-                forward=forward)
+                forward=forward, quick_until=(event.get('_local_received_mono', time.monotonic()) + window
+                                              if quick else None))
             return
         if parsed_command.get('op') == 'help':
             # 帮助是一条分组清单，直接发文字，不再走合并转发。
@@ -2088,15 +2095,19 @@ class BotService:
         if not ok:
             self.write_log('QQ 指令回复发送失败，未改为其他会话发送。')
 
-    async def _start_job_with_feedback(self, task_set, receiver, send, hint, job, *, forward=None):
-        """提示等待回执时开始处理，结果仍在提示发送流程完成后发出。"""
+    async def _start_job_with_feedback(self, task_set, receiver, send, hint, job, *,
+                                       forward=None, quick_until=None):
+        """Fast statistics skip the hint. Once queued, a hint always precedes its result."""
         feedback_done = asyncio.Event()
+        ready = asyncio.Event()
 
         async def send_result(*args):
+            ready.set()
             await feedback_done.wait()
             return await send(*args)
 
         async def forward_result(*args):
+            ready.set()
             await feedback_done.wait()
             return await forward(*args)
 
@@ -2105,6 +2116,16 @@ class BotService:
         task.add_done_callback(task_set.discard)
         try:
             if hint is not None:
+                if quick_until is not None:
+                    task.add_done_callback(lambda _: ready.set())
+                    remaining = quick_until - time.monotonic()
+                    if remaining > 0:
+                        try:
+                            await asyncio.wait_for(ready.wait(), remaining)
+                        except asyncio.TimeoutError:
+                            pass
+                    if ready.is_set() or task.done():
+                        return
                 await send(receiver, hint)
         except asyncio.CancelledError:
             task.cancel()
@@ -2862,6 +2883,42 @@ class BotService:
         except Exception as exc:
             self.write_log(f"构筑结果发送失败：{exc}")
 
+
+    @observe('background_job', foreground=False)
+    async def _deck_winrate_job(self, user_id, text, conversation, receiver, send, forward=None, self_id=None):
+        """Sleep outside both foreground.lock and the statistics queue, then resume once."""
+        from .game_winrate import DeckPending, deck_generation
+        from .precompute_state import foreground_activity
+        try:
+            with foreground_activity():
+                reply = await self._statistics_call(self.handle_text, user_id, text, conversation)
+            if isinstance(reply, DeckPending):
+                if reply.reason == 'db_busy':
+                    await asyncio.sleep(2)
+                else:
+                    deadline = time.monotonic() + 360
+                    while time.monotonic() < deadline:
+                        current = await asyncio.to_thread(deck_generation, self.store.path)
+                        if current is not None and current != reply.generation:
+                            break
+                        await asyncio.sleep(min(8, max(0, deadline - time.monotonic())))
+                    else:
+                        reply = '前200内战数据仍未刷新完成，本次等待已结束，请稍后再试。'
+                if isinstance(reply, DeckPending):
+                    if not self.authorized(user_id):
+                        return
+                    with foreground_activity():
+                        reply = await self._statistics_call(self.handle_text, user_id, text, conversation)
+        except asyncio.TimeoutError:
+            reply = '处理超时，请稍后再试。'
+        except Exception as exc:
+            self.write_log('卡组胜率查询异常：' + type(exc).__name__)
+            reply = '前200内战数据读取失败，请稍后再试。'
+        if reply is not None and self.authorized(user_id):
+            try:
+                await send(receiver, str(reply))
+            except Exception as exc:
+                self.write_log('卡组胜率发送异常：' + type(exc).__name__)
 
     @observe('background_job')
     async def _slow_text_job(self, user_id, text, conversation, receiver, send, forward=None, self_id=None):

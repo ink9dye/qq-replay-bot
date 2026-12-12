@@ -298,6 +298,24 @@ def _deck_text(own, target, popular, stats):
     return '\n'.join(lines)
 
 
+class DeckPending(str):
+    """Synchronous callers retain the original text. QQ may await one new generation."""
+    def __new__(cls, reason, generation):
+        value = super().__new__(cls, '前200内战数据暂不可用，请稍后再试。')
+        value.reason = reason
+        value.generation = generation
+        return value
+
+
+def deck_generation(database):
+    from .eligible_snapshot import path, RANK200_FILE_NAME
+    try:
+        info = path(database, RANK200_FILE_NAME).stat()
+        return info.st_ino, info.st_mtime_ns, info.st_size
+    except OSError:
+        return None
+
+
 def deck_reply(database, replay_root, now, decks):
     """Read only the same eligible snapshot used by the web matrix."""
     from . import qq_profile_cache as cache
@@ -311,7 +329,15 @@ def deck_reply(database, replay_root, now, decks):
     from datetime import datetime
     import json
     data = Path(database).parent
-    unavailable = '前200内战数据暂不可用，请稍后再试。'
+    from .web_perf_metrics import request_metrics
+    from .qq_diagnostics import _phase_record
+    generation = deck_generation(database)
+
+    def unavailable(reason, *, transient=False):
+        _phase_record('deck_winrate_unavailable', reason=reason)
+        pending = DeckPending(reason, generation)
+        return pending if transient else str(pending)
+
     def stamp(ts):
         return datetime.fromtimestamp(ts, BEIJING).strftime('%m-%d %H:%M')
     try:
@@ -331,10 +357,13 @@ def deck_reply(database, replay_root, now, decks):
                                      uri=True, timeout=2)) as db, population_scope('200','200') as scope:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
-            basis = report_basis(db, replay_root, now, Filters(), reference(db),
-                                 build_missing=False, include_card_sets=False)
+            with request_metrics('qq') as metrics:
+                basis = report_basis(db, replay_root, now, Filters(), reference(db),
+                                     build_missing=False, include_card_sets=False)
             if not basis:
-                return unavailable
+                reason = next((key.removeprefix('eligible_snapshot_miss_') for key in metrics
+                               if key.startswith('eligible_snapshot_miss_')), 'snapshot')
+                return unavailable(reason, transient=True)
             names = {r['deck_type'] for r in basis['views'] if r.get('deck_type')} - {'未识别'}
             resolved = []
             for term in decks:
@@ -365,5 +394,9 @@ def deck_reply(database, replay_root, now, decks):
         except OSError:
             pass
         return text
-    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
-        return unavailable
+    except sqlite3.OperationalError as exc:
+        if (getattr(exc, 'sqlite_errorcode', 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            return unavailable('db_busy', transient=True)
+        return unavailable(type(exc).__name__)
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError) as exc:
+        return unavailable(type(exc).__name__)
