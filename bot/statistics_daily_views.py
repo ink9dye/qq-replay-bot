@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import marshal
 import os
@@ -76,10 +77,101 @@ def _unblob(value):
     return marshal.loads(zlib.decompress(value))
 
 
+def _signatures(builds, extra, days):
+    # Version 2 serializes values without transient Python object reference counts.
+    def digest(value):
+        return hashlib.sha256(marshal.dumps(value, 2)).digest()
+    result = {'builds': digest(builds), 'extra': digest(extra)}
+    result.update((day, digest((rows, opponents, views)))
+                  for day, rows, opponents, views in days)
+    return result
+
+
+def _daily_guard():
+    from .precompute_state import foreground_busy
+    if foreground_busy():
+        raise InterruptedError('foreground_busy')
+
+
+def _update_days(target, meta, builds, extra, days, hashes):
+    """Return changed unit counts, or None to replace an old format or broad revision."""
+    if not target.is_file():
+        return None
+    with closing(sqlite3.connect(target.resolve().as_uri() + '?mode=rw', uri=True,
+                                 timeout=0)) as db:
+        # The existing daily lock serializes publishers. Never replace a live WAL database.
+        if db.execute('PRAGMA journal_mode').fetchone()[0] != 'delete':
+            raise InterruptedError('unexpected_journal_mode')
+        version = db.execute('PRAGMA data_version').fetchone()[0]
+        if db.execute('PRAGMA user_version').fetchone()[0] != VERSION:
+            return None
+        headers = dict(db.execute("SELECT key,value FROM meta WHERE key IN ('meta','unit_hashes_v1')"))
+        if 'meta' not in headers or 'unit_hashes_v1' not in headers:
+            return None
+        try:
+            old_meta = _unblob(headers['meta'])
+            old = _unblob(headers['unit_hashes_v1'])
+        except (ValueError, TypeError, EOFError, zlib.error):
+            return None
+        if not isinstance(old_meta, dict) or old_meta.get('version') != VERSION or not isinstance(old, dict):
+            return None
+        if (old_meta.get('source_built_at') or 0) > (meta.get('source_built_at') or 0):
+            raise InterruptedError('older_source')
+        sizes = dict(db.execute('SELECT day,length(rows)+length(opponents)+length(card_views) FROM days'))
+        stored = set(sizes)
+        shared = {'builds': builds, 'extra': extra}
+        sizes.update(db.execute("SELECT key,length(value) FROM meta WHERE key IN ('builds','extra')"))
+        removed = stored - {item[0] for item in days}
+        changed = {key for key in hashes if key not in sizes or hashes[key] != old.get(key)}
+        # Rollback journals write old pages as well as new ones. Prefer a fresh
+        # copy when a broad change would journal at least half the old payload.
+        if sum(sizes.get(k, 0) for k in changed | removed) * 2 >= sum(sizes.values()):
+            return None
+        packed = [(day, _blob(rows), _blob(opponents), _blob(views))
+                  for day, rows, opponents, views in days if day in changed]
+        headers = [(key, _blob(value)) for key, value in shared.items() if key in changed]
+        if old != hashes:
+            headers.append(('unit_hashes_v1', _blob(hashes)))
+        headers.append(('meta', _blob(meta)))
+        _daily_guard()
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if version != db.execute('PRAGMA data_version').fetchone()[0]:
+                raise InterruptedError('generation_changed')
+            db.executemany('DELETE FROM days WHERE day=?', ((day,) for day in removed))
+            db.executemany('INSERT INTO days VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET '
+                           'rows=excluded.rows, opponents=excluded.opponents, card_views=excluded.card_views',
+                           packed)
+            db.executemany('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                           headers)
+            _daily_guard()
+        return len(packed), len(removed), len(changed.intersection(shared))
+
+
 def _write(data_dir, meta, builds, days, log=None, extra=None):
     cache = Path(data_dir) / 'cache'
     cache.mkdir(parents=True, exist_ok=True)
     target = cache / FILE_NAME
+    _daily_guard()
+    extra = extra or {}
+    hashes = _signatures(builds, extra, days)
+    counts = _update_days(target, meta, builds, extra, days, hashes)
+    if counts is None:
+        _replace_days(cache, target, meta, builds, extra, days, hashes)
+        counts = (len(days), 0, 2)
+        mode = 'replace'
+    else:
+        mode = 'delta'
+    if log is not None:
+        try:
+            log('daily_ok days=%d views=%d bytes=%d mode=%s changed=%d removed=%d shared=%d' % (
+                len(days), sum(len(item[1]) for item in days), target.stat().st_size, mode, *counts))
+        except OSError:
+            pass
+    return target
+
+
+def _replace_days(cache, target, meta, builds, extra, days, hashes):
     handle, name = tempfile.mkstemp(dir=cache, prefix='.eligible-views-daily-', suffix='.tmp')
     os.close(handle)
     temporary = Path(name)
@@ -93,7 +185,8 @@ def _write(data_dir, meta, builds, days, log=None, extra=None):
             db.executemany('INSERT INTO meta VALUES(?,?)', (
                 ('meta', _blob(meta)),
                 ('builds', _blob(builds)),
-                ('extra', _blob(extra or {})),
+                ('extra', _blob(extra)),
+                ('unit_hashes_v1', _blob(hashes)),
             ))
             db.executemany('INSERT INTO days VALUES(?,?,?,?)', (
                 (day, _blob(rows), _blob(opponents), _blob(views))
@@ -101,17 +194,10 @@ def _write(data_dir, meta, builds, days, log=None, extra=None):
             db.execute('PRAGMA user_version=%d' % VERSION)
             db.commit()
         os.chmod(temporary, 0o600)
+        _daily_guard()
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
-    if log is not None:
-        try:
-            view_count = sum(len(item[1]) for item in days)
-            log('daily_ok days=%d views=%d bytes=%d' % (
-                len(days), view_count, target.stat().st_size))
-        except OSError:
-            pass
-    return target
 
 
 def build_from_snapshot(data_dir, now, log=None, snapshot_name=None):
