@@ -26,6 +26,8 @@ PSI_MAX = 50.0
 AVAILABLE_MIN_MB = 300
 LOAD_MAX = 3.5
 MAX_SECONDS = 600
+# 增量就绪后 5 分钟就允许跑一轮；无变化时成本约几秒，能让快照更接近实时。
+INCREMENTAL_FRESH_AGE = 300.0
 # 构建中判定：构建自身要占 200–240 MB，拿「系统剩余内存」直接和 300 MB 比必然自我推穿。
 # 改为只统计外部新增占用，并保留一条更低的硬下限兜住真正的 OOM 风险。
 MEMORY_HARD_FLOOR_MB = 120
@@ -196,6 +198,16 @@ def log(path, message):
         pass
 
 
+def retention_sweep_at(data_dir):
+    """每日保留期清理写下的水位；用于强制刷新删除后的资格快照。"""
+    try:
+        payload = json.loads((Path(data_dir) / 'cache' / 'retention-sweep.json').read_text(encoding='utf-8'))
+        value = payload.get('at')
+        return float(value) if isinstance(value, (int, float)) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def parse_scope(value):
     own, _, opponent = value.partition(':')
     if own not in ('100', '200', 'all') or opponent not in ('100', '200', 'all'):
@@ -221,6 +233,30 @@ def snapshot_compatible(database, now, scope, internal, name):
                     metadata_only=True) is not None
     except (sqlite3.Error, OSError, ValueError, TypeError):
         return False
+
+
+def supplement_visited_extra(database, log_path, started, max_seconds):
+    """Let the existing eligibility job spend up to 12 remaining seconds on visited facts."""
+    from bot import eligible_snapshot, precompute_state
+    deadline = min(started + max_seconds, time.monotonic() + 12)
+    next_check = 0.0
+    def stop():
+        nonlocal next_check
+        when = time.monotonic()
+        if _STOP or when >= deadline:
+            return True
+        if when < next_check:
+            return False
+        next_check = when + 0.25
+        return bool(pause_reason() or guard() or precompute_state.background_reason())
+    try:
+        result = eligible_snapshot.refresh_visited_extra(database, time.time(), stop)
+        if result:
+            log(log_path, 'visited_extra covered=%d/%d builds=%d/%d changed=%d' %
+                (result['covered'],result['views'],result['builds'],
+                 result['required_builds'],result['changed']))
+    except Exception as exc:  # This optional batch cannot undo a successful main publication.
+        log(log_path, 'visited_extra_deferred %s' % type(exc).__name__)
 
 
 def main():
@@ -280,7 +316,17 @@ def main():
     if compatible:
         compatible = snapshot_compatible(data_dir / 'bot.sqlite3', args.now or time.time(),
                                          args.scope, bool(args.internal), snapshot_name)
+    sweep_at = retention_sweep_at(data_dir)
+    if sweep_at is not None and (age is None or sweep_at > (args.now or time.time()) - age):
+        # 清理水位比快照新：即使年龄未到刷新目标，也要重建以移除已删除录像。
+        compatible = False
+    incremental_ready = bool(state and state.get('incremental_ready'))
+    if compatible and not incremental_ready:
+        # 旧快照没有水位/质量排除/成员集合：先做一次全量迁移，下一轮再增量。
+        compatible = False
+    fresh_age = INCREMENTAL_FRESH_AGE if incremental_ready else _snap.FRESH_AGE
 
+    only_extra = False
     if not args.force:
         pause = pause_reason()
         if pause:
@@ -291,7 +337,7 @@ def main():
         if reason:
             # 快照已过期（或读不出年龄）时，按请求端同一档阈值再判一次：
             # 否则守卫永远过不去，请求只能回退全量扫库，压力反而更高。
-            stale = not compatible or age is None or age > _snap.FRESH_AGE
+            stale = not compatible or age is None or age > fresh_age
             blocked = override_guard() if stale else 'snapshot_fresh'
             if blocked:
                 log(log_path, 'skip_guard %s age=%s override=%s' % (
@@ -302,10 +348,14 @@ def main():
             log(log_path, 'guard_override %s age=%s' % (
                 reason, '?' if age is None else '%.0fs' % age))
         # 刷新目标与业务可接受年龄分开：快照还新、参数一致时连构建都不做。
-        if compatible and age is not None and age <= _snap.FRESH_AGE:
-            log(log_path, 'skip_fresh age=%.0fs' % age)
+        if compatible and age is not None and age <= fresh_age:
+            log(log_path, 'skip_fresh age=%.0fs fresh=%.0fs' % (age, fresh_age))
             print('skip_fresh')
-            return 0
+            only_extra = (not args.now and not args.dry_run and not _OVERRIDE['active']
+                          and snapshot_name == _snap.RANK200_FILE_NAME
+                          and args.scope == ('200', '200') and not args.internal)
+            if not only_extra:
+                return 0
     if args.dry_run:
         print('dry_run scope=%s:%s data=%s replays=%s' % (args.scope[0], args.scope[1],
                                                           data_dir, replay_root))
@@ -337,6 +387,9 @@ def main():
 
         started = time.monotonic()
         db_path = data_dir / 'bot.sqlite3'
+        if only_extra:
+            supplement_visited_extra(db_path,log_path,started,args.max_seconds)
+            return 0
         _WATCH.update(done=False, reason=None, count=0, started=started,
                       fake_at=args.simulate_pressure_at,
                       interval=max(0.05, args.watch_interval))
@@ -348,9 +401,25 @@ def main():
             # 压力持续超限时让 SQLite 自己中断当前语句，而不是等构建自然结束。
             db.set_progress_handler(_progress, 4000)
             try:
-                payload = eligible_snapshot.build(db, replay_root, args.now or time.time(),
-                                                  scope=args.scope,
-                                                  internal_only=bool(args.internal))
+                now = args.now or time.time()
+                try:
+                    payload = eligible_snapshot.build_incremental(
+                        db, replay_root, now, scope=args.scope,
+                        internal_only=bool(args.internal), name=snapshot_name)
+                    log(log_path, 'incremental_ok views=%d scope=%s:%s' % (
+                        payload['meta']['views'], args.scope[0], args.scope[1]))
+                except eligible_snapshot.IncrementalFallback as exc:
+                    log(log_path, 'incremental_fallback %s scope=%s:%s' % (
+                        exc, args.scope[0], args.scope[1]))
+                    payload = eligible_snapshot.build(db, replay_root, now,
+                                                      scope=args.scope,
+                                                      internal_only=bool(args.internal))
+                except Exception as exc:  # noqa: BLE001 - 增量失败必须回全量，不丢本轮刷新
+                    log(log_path, 'incremental_error %s scope=%s:%s' % (
+                        type(exc).__name__, args.scope[0], args.scope[1]))
+                    payload = eligible_snapshot.build(db, replay_root, now,
+                                                      scope=args.scope,
+                                                      internal_only=bool(args.internal))
             finally:
                 db.rollback()
                 db.close()
@@ -396,6 +465,20 @@ def main():
             meta['views'], state.get('bytes') if state else '?', elapsed))
         del payload
         gc.collect()
+        # 日片只是资格快照的按天派生，失败不影响快照发布；网页缺片时回退现场查询。
+        # 先释放构建期 payload，再读已发布快照，避免 2C2G 上同时持有两份大对象。
+        if snapshot_name == eligible_snapshot.RANK200_FILE_NAME and args.scope == ('200', '200') and not args.internal:
+            try:
+                from bot import statistics_daily_views
+                built = statistics_daily_views.build_from_snapshot(
+                    data_dir, now, log=lambda message: log(log_path, message),
+                    snapshot_name=snapshot_name)
+                if built is None:
+                    log(log_path, 'daily_skip scope=200:200')
+            except Exception as exc:  # noqa: BLE001 - 日片失败不能回滚已发布的资格快照
+                log(log_path, 'daily_error %s: %s' % (type(exc).__name__, str(exc)[:120]))
+            if not args.force and not args.now and not _OVERRIDE['active']:
+                supplement_visited_extra(db_path, log_path, started, args.max_seconds)
         return 0
     finally:
         try:

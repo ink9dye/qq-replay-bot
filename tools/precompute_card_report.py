@@ -13,12 +13,14 @@ import argparse
 import gc
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import time
 from pathlib import Path
 from contextlib import closing
 from heapq import nlargest
+from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -109,6 +111,16 @@ def rebuild_guard():
     return None
 
 
+def retention_sweep_at(data_dir):
+    """每日保留期清理写下的水位；比成品新时强制重建，移除已删除录像。"""
+    try:
+        payload = json.loads((Path(data_dir) / 'cache' / 'retention-sweep.json').read_text(encoding='utf-8'))
+        value = payload.get('at')
+        return float(value) if isinstance(value, (int, float)) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def artifact_age(path):
     try:
         from bot.statistics_quality import cache_compatible
@@ -120,6 +132,9 @@ def artifact_age(path):
             from bot.statistics_rank_scope import membership_matches
             if not membership_matches(database, json.loads(item['body'])):
                 return None
+        sweep_at = retention_sweep_at(path.parent.parent)
+        if sweep_at is not None and sweep_at > path.stat().st_mtime:
+            return None
         return time.time() - path.stat().st_mtime
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -149,12 +164,46 @@ def log(path, message):
         pass
 
 
-def compute(db, replay_root, own, opponent, min_games=0):
+def compute(db, replay_root, own, opponent, min_games=0, *, omitted=None):
     filters = Filters((), (), (), (), None, False, deck_contains=True)
     value = scoped_query((own, opponent), lambda: card_report.query(
         db, replay_root, time.time(), filters=filters, metric='opening', threshold='1',
-        min_games=min_games, sort='rate', partition='auto', limit='500', phases=PHASES))
+        min_games=min_games, sort='rate', partition='auto', limit=None, phases=PHASES))
+    # Keep the public response unchanged. Retain only rows hidden by presentation
+    # in this same artifact so exact code requests can reuse its population.
+    visible = card_report.present(value,'1',min_games,'rate',500)
+    if omitted is not None:
+        shown = {r['code'] for r in visible['rows']}
+        omitted.extend(r for r in value['rows'] if r['code'] not in shown)
+    value = visible
     return json.dumps(value, ensure_ascii=False)
+
+
+def derive_minimum(source, target, max_age):
+    """Reuse the full 200:200 generation without advancing its freshness."""
+    try:
+        if artifact_age(source) is None:
+            return None
+        item = json.loads(source.read_text(encoding='utf8'))
+        saved = float(item['saved'])
+        if (item['status'] != 200 or item['own'] != '200' or item['opponent'] != '200'
+                or not 0 <= time.time()-saved < max_age or 'omitted_rows' not in item):
+            return None
+        if target.exists() and float(json.loads(target.read_text(encoding='utf8'))['saved']) >= saved:
+            return None
+        data = json.loads(item['body'])
+        filters = data['filters']
+        if (data['version'] != 2 or filters['metric'] != 'opening' or filters['partition'] != 'auto'
+                or filters['min_games'] != 0 or sorted(filters['phase']) != sorted(PHASES)):
+            return None
+        rows = data['rows'] + json.loads(item['omitted_rows'])
+        if len({r['code'] for r in rows}) != len(rows):
+            return None
+        visible = card_report.present(dict(data,rows=rows),'1',10,'rate',500)
+        shown = {r['code'] for r in visible['rows']}
+        return json.dumps(visible,ensure_ascii=False),[r for r in rows if r['code'] not in shown],saved
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        return None
 
 
 def compute_matrix(db, replay_root, own, opponent, cell_groups=None):
@@ -163,18 +212,79 @@ def compute_matrix(db, replay_root, own, opponent, cell_groups=None):
     return json.dumps(value, ensure_ascii=False)
 
 
-def write_atomic(path, own, opponent, body, saved):
+def _pair_consistent(path):
+    """当前矩阵 JSON 与 cells.zip 是否来自同一次发布。"""
+    try:
+        body = json.loads(json.loads(path.read_text(encoding='utf-8'))['body'])
+        with ZipFile(path.with_suffix('.cells.zip')) as archive:
+            meta = json.loads(archive.read('meta.json'))
+        return (meta.get('stamp') == path.stat().st_mtime_ns
+                and meta.get('generated_at') == body.get('generated_at')
+                and meta.get('rank_scope') == body.get('rank_scope'))
+    except (OSError, ValueError, KeyError, TypeError, BadZipFile):
+        return False
+
+
+def _rotate_previous(path):
+    """发布前保留上一份完整成品。
+
+    矩阵必须连 cells.zip 一起保留；当前世代本身不完整（例如上次 cells 写入失败）
+    时不能覆盖上一份完整世代，否则前端兜底会拿到不匹配的 JSON/样本对。
+    """
+    if not path.is_file():
+        return
+    previous = path.with_name(path.stem + '.prev.json')
+    if path.name.startswith('matrix-'):
+        if not _pair_consistent(path):
+            return
+        previous_cells = previous.with_suffix('.cells.zip')
+        try:
+            shutil.copy2(path, previous)
+            shutil.copy2(path.with_suffix('.cells.zip'), previous_cells)
+        except OSError:
+            previous.unlink(missing_ok=True)
+            previous_cells.unlink(missing_ok=True)
+        return
+    try:
+        if int(json.loads(path.read_text(encoding='utf-8')).get('status') or 0) != 200:
+            return
+        shutil.copy2(path, previous)
+    except (OSError, ValueError, TypeError):
+        previous.unlink(missing_ok=True)
+
+
+def write_atomic(path, own, opponent, body, saved, *, omitted=None):
     from bot.statistics_quality import enabled
+    quality = enabled(path.parent.parent / 'bot.sqlite3')
     if '200' in (own, opponent):
         from bot.statistics_rank_scope import membership_matches
-        if not membership_matches(path.parent.parent / 'bot.sqlite3', json.loads(body)):
+        if not membership_matches(path.parent.parent / 'bot.sqlite3', json.loads(body), allow_stale=True):
             raise OSError('rank_membership_changed_during_build')
+    # A completed generation remains publishable after the roster changes.
+    # An older concurrent build must not replace a newer compatible result.
+    try:
+        current = json.loads(path.read_text(encoding='utf-8'))
+        if (current.get('version') == 2 and current.get('status') == 200
+                and isinstance(json.loads(current.get('body') or 'null'), dict)
+                and str(current.get('own')) == str(own)
+                and str(current.get('opponent')) == str(opponent)
+                and current.get('quality_enabled') == quality
+                and (not path.name.startswith('matrix-') or _pair_consistent(path))
+                and float(current.get('saved') or 0) > float(saved)):
+            return
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    _rotate_previous(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.json.tmp')
     temporary.write_text(json.dumps(dict(version=2, own=own, opponent=opponent,
-                                         saved=saved, status=200, body=body, quality_enabled=enabled(path.parent.parent / 'bot.sqlite3')),
+                                         saved=saved, status=200, body=body, quality_enabled=quality,
+                                         **({'omitted_rows':json.dumps(omitted,ensure_ascii=False)}
+                                            if omitted else {})),
                                     ensure_ascii=False), encoding='utf-8')
     os.chmod(temporary, 0o600)
+    if omitted is not None:
+        os.utime(temporary,(saved,saved))
     os.replace(temporary, path)
 
 
@@ -316,28 +426,35 @@ def main():
                 log(log_path, 'skip_guard %s scope=%s' % (reason, scope_name))
                 return EX_TEMPFAIL
             started = time.monotonic()
+            derived = (derive_minimum(cache_dir/'card-report-200-200.json',path,args.heavy_interval)
+                       if args.min_games == 10 and not args.force else None)
             try:
-                db = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True, timeout=20)
-                db.row_factory = sqlite3.Row
-                db.execute('BEGIN')
-                try:
-                    body = compute(db, replay_root, own, opponent, args.min_games)
-                finally:
-                    db.rollback()
-                    db.close()
+                if derived is not None:
+                    body,omitted,saved = derived
+                else:
+                    db = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True, timeout=20)
+                    db.row_factory = sqlite3.Row
+                    db.execute('BEGIN')
+                    try:
+                        omitted = []
+                        body = compute(db, replay_root, own, opponent, args.min_games, omitted=omitted)
+                    finally:
+                        db.rollback()
+                        db.close()
+                    saved = time.time()
             except Exception as exc:  # noqa
                 log(log_path, 'error scope=%s %s: %s' % (scope_name,
                                                              type(exc).__name__, str(exc)[:120]))
                 return EX_TEMPFAIL
-            saved = time.time()
             try:
-                write_atomic(path, own, opponent, body, saved)
+                write_atomic(path, own, opponent, body, saved, omitted=omitted)
             except OSError as exc:
                 log(log_path, 'write_failed scope=%s %s' % (scope_name, type(exc).__name__))
                 return EX_TEMPFAIL
-            log(log_path, 'ok scope=%s bytes=%d seconds=%.1f' % (
-                scope_name, len(body.encode('utf8')), time.monotonic() - started))
-            del body
+            log(log_path, 'ok scope=%s bytes=%d seconds=%.1f source=%s' % (
+                scope_name, len(body.encode('utf8')), time.monotonic() - started,
+                'derived' if derived is not None else 'query'))
+            del body, omitted, derived
             release_memory()
         for own, opponent in matrices:
             scope = (own, opponent)

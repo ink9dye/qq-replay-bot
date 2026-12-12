@@ -4,7 +4,8 @@ import json
 from zipfile import ZipFile, BadZipFile
 
 
-def filter_snapshot(path, matrix, rows, columns, first_player, include_samples):
+def filter_snapshot(path, matrix, rows, columns, first_player, include_samples,
+                    start_at=None, end_at=None):
     """Filter the samples already published with the default 200/200 matrix."""
     from .statistics_matrix_cell import _key
     try:
@@ -15,39 +16,56 @@ def filter_snapshot(path, matrix, rows, columns, first_player, include_samples):
                     or meta['rank_scope'] != matrix['rank_scope']):
                 return None
             cells = []
-            selected = []
             for cell in matrix['cells']:
                 row, column = cell['row'], cell['column']
                 if rows and row not in rows or columns and column not in columns:
                     continue
-                fields = ('digest', 'player', 'deck_type', 'outcome', 'first_player', 'recorded_at')
-                samples = [{key: sample[key] for key in fields}
-                           for sample in json.loads(archive.read(_key(row, column)))]
-                if first_player is not None:
-                    samples = [s for s in samples if s['first_player'] == int(first_player)]
-                if not samples:
-                    continue
-                result = dict(
-                    row=row, column=column, metrics=matrix_win_rate(samples),
-                    perspectives=len(samples),
-                    first=matrix_win_rate([s for s in samples if s['first_player'] == 1]),
-                    second=matrix_win_rate([s for s in samples if s['first_player'] == 0]),
-                    unknown_first=sum(s['first_player'] is None for s in samples))
+                samples = json.loads(archive.read(_key(row, column)))
                 if include_samples:
-                    result.update(small_games=len({s['digest'] for s in samples}),
-                                  samples=sorted(samples, key=lambda s:s['recorded_at'], reverse=True))
-                cells.append(result)
-                selected.extend(samples)
-        usage = {r['deck_type']:r['players'] for r in matrix['deck_usage']}
-        return dict(matrix, cells=cells,
-                    rows=deck_order({c['row'] for c in cells}, usage),
-                    columns=deck_order({c['column'] for c in cells}, usage),
-                    total=matrix_win_rate(selected), perspectives=len(selected),
-                    small_games=len({s['digest'] for s in selected}),
-                    filters=dict(rows=list(rows), columns=list(columns),
-                                 first_player=first_player, internal_only=False))
+                    fields = ('digest','player','deck_type','outcome','first_player','recorded_at')
+                    samples = [{key: sample[key] for key in fields} for sample in samples]
+                cells.append(dict(cell, samples=samples))
+        return filter_result(dict(matrix, cells=cells), rows, columns, first_player,
+                             include_samples, start_at, end_at)
     except (OSError, BadZipFile, KeyError, ValueError, TypeError, RuntimeError):
         return None
+
+
+def filter_result(matrix, rows=(), columns=(), first_player=None, include_samples=True,
+                  start_at=None, end_at=None):
+    """Derive a response from one complete, already qualified matrix generation."""
+    cells = []
+    selected = []
+    for cell in matrix['cells']:
+        row, column = cell['row'], cell['column']
+        if rows and row not in rows or columns and column not in columns:
+            continue
+        samples = [s for s in cell['samples']
+                   if (first_player is None or s['first_player'] == int(first_player))
+                   and (start_at is None or s['recorded_at'] >= start_at)
+                   and (end_at is None or s['recorded_at'] < end_at)]
+        if not samples:
+            continue
+        result = dict(row=row, column=column, metrics=matrix_win_rate(samples),
+                      perspectives=len(samples),
+                      first=matrix_win_rate([s for s in samples if s['first_player'] == 1]),
+                      second=matrix_win_rate([s for s in samples if s['first_player'] == 0]),
+                      unknown_first=sum(s['first_player'] is None for s in samples))
+        if include_samples:
+            result.update(small_games=len({s['digest'] for s in samples}),
+                          samples=sorted(samples, key=lambda s:s['recorded_at'], reverse=True))
+        cells.append(result)
+        selected.extend(samples)
+    usage = {r['deck_type']:r['players'] for r in matrix['deck_usage']}
+    return dict(matrix, cells=cells,
+                rows=deck_order({c['row'] for c in cells}, usage),
+                columns=deck_order({c['column'] for c in cells}, usage),
+                total=matrix_win_rate(selected), perspectives=len(selected),
+                small_games=len({s['digest'] for s in selected}),
+                filters=dict(rows=list(rows), columns=list(columns),
+                             first_player=first_player,
+                             internal_only=matrix['filters']['internal_only'],
+                             start_at=start_at, end_at=end_at))
 
 
 def matrix_win_rate(rows):
@@ -93,25 +111,46 @@ def deck_order(labels,usage):
     return sorted(labels,key=lambda label:(label is None,-usage.get(label,0),label or ''))
 
 
-def matching_views(db, basis):
+def matching_views(db, basis, start_at=None, end_at=None):
     from .statistics_card_report import _report_opponents
     from .card_statistics import Filters
-    opponents = _report_opponents(db, basis['views'], None, Filters())
+    opponents = _report_opponents(db, basis['views'], None, Filters(), basis.get('opponents'))
     for row in basis['views']:
+        if start_at is not None and row['recorded_at'] < start_at:
+            continue
+        if end_at is not None and row['recorded_at'] >= end_at:
+            continue
         other = [item for item in opponents.get(row['digest'], ()) if item['player'] != row['player']]
         if len(other) == 1:
             yield row, other[0]['deck_type'], other[0]['player']
 
 
-def query(db,replay_root,now,rows=(),columns=(),first_player=None,internal_only=False,include_samples=True,cell_groups=None):
+def query(db,replay_root,now,rows=(),columns=(),first_player=None,internal_only=False,include_samples=True,cell_groups=None,start_at=None,end_at=None):
     from .eligible_snapshot import report_basis
     from .card_series import reference
     from .card_statistics import Filters
-    basis=report_basis(db,replay_root,now,Filters(internal_only=internal_only),reference(db))
+    from .statistics_rank_scope import current
+    catalog=reference(db)
+    basis=None
+    scope=current()
+    if (start_at is not None and end_at is not None and not internal_only
+            and (scope is None or (scope.get('own'),scope.get('opponent')) == ('200','200'))):
+        # 预存矩阵不可用时，按天分片只扫选中日期，避免回退完整 28 天。
+        try:
+            from .statistics_daily_views import load_range
+            database=db.execute('PRAGMA database_list').fetchone()[2]
+            if database:
+                from pathlib import Path
+                basis=load_range(Path(database).parent,db,now,start_at,end_at,catalog)
+        except (OSError,ValueError,TypeError,KeyError):
+            basis=None
+    if basis is None:
+        basis=report_basis(db,replay_root,now,Filters(internal_only=internal_only),catalog,
+                           build_missing=True,include_card_sets=False)
     if basis is None:
         basis=eligible_views(db,replay_root,now,internal_only,annotate_series=False)
     groups={};selected=[]
-    for row,column,opponent in matching_views(db,basis):
+    for row,column,opponent in matching_views(db,basis,start_at=start_at,end_at=end_at):
         label=row['deck_type']
         if rows and label not in rows or columns and column not in columns:continue
         if first_player is not None and row['first_player']!=int(first_player):continue
@@ -141,5 +180,6 @@ def query(db,replay_root,now,rows=(),columns=(),first_player=None,internal_only=
         rows=sorted({c['row'] for c in cells},key=order),columns=sorted({c['column'] for c in cells},key=order),cells=cells,
         deck_usage=usage_rows,usage_basis='current_top100_latest_valid_build_distinct_player',
         total=matrix_win_rate(selected),perspectives=len(selected),small_games=len({s['digest'] for s in selected}),
-        filters=dict(rows=list(rows),columns=list(columns),first_player=first_player,internal_only=internal_only),
+        filters=dict(rows=list(rows),columns=list(columns),first_player=first_player,internal_only=internal_only,
+                     start_at=start_at,end_at=end_at),
         data_quality=basis['diagnostics'],classification_revision=basis['classification_revision'])

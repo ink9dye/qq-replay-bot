@@ -11,28 +11,80 @@ MAX_ROWS = 500
 SORTS = ('carry', 'players', 'appearance', 'win', 'code')
 
 
+def _build_groups(db, builds, cached):
+    """Use the original build summaries, filling only absent builds from the raw index."""
+    import sqlite3
+    from .statistics_card_summary import decode_build
+    stored = dict(cached.get('builds') or {})
+    pending = [b for b in builds if b not in stored]
+    for start in range(0, len(pending), 400):
+        chunk = pending[start:start + 400]
+        marks = ','.join('?' for _ in chunk)
+        try:
+            stored.update(db.execute('SELECT build,data FROM stat_build_card_sets '
+                                     f'WHERE build IN ({marks})', chunk))
+        except sqlite3.OperationalError as exc:
+            if 'no such table' not in str(exc):
+                raise
+            break
+    groups = {}
+    for build in builds:
+        blob = stored.get(build)
+        if not blob or len(blob) % 6:
+            continue
+        try:
+            groups[build] = {code for part,code,count in decode_build(blob)
+                             if part == 'extra' and count > 0}
+        except (IndexError, TypeError, ValueError):
+            continue
+    missing = [b for b in builds if b not in groups]
+    for start in range(0, len(missing), 400):
+        chunk = missing[start:start + 400]
+        marks = ','.join('?' for _ in chunk)
+        for build,code in db.execute("SELECT build,code FROM stat_build_cards "
+                                    f"WHERE partition='extra' AND build IN ({marks})", chunk):
+            groups.setdefault(build, set()).add(int(code))
+    return groups
+
+
+def _events(db, keys):
+    from .eligible_snapshot import extra_fact_rows
+    yield from extra_fact_rows(db, keys, positive_only=True)
+
+
 def query(db, replay_root, now, filters=None, phases=(), phase_none=False, limit=MAX_ROWS, sort='carry'):
-    basis, selected, exclusions = _selected_rows(db, replay_root, now, filters)
+    from .web_perf_metrics import add_metric, measure
+    # A valid old population can be served without rebuilding eligibility for a
+    # display request. A real miss still goes through the guarded producer.
+    from .eligible_snapshot import report_basis
+    from .card_series import reference as series_reference
+    from .statistics_rank_scope import current
+    scope = current()
+    basis = None
+    if not (filters and filters.internal_only) and (scope is None or
+            (scope['own'], scope['opponent']) == ('100', 'all')):
+        with measure('extra_basis_ms'):
+            basis = report_basis(db, replay_root, now, filters or Filters(), series_reference(db))
+    basis, selected, exclusions = _selected_rows(db, replay_root, now, filters, basis=basis)
     if phase_none:
         selected = []
     elif phases:
         selected = [row for row in selected if phase_matches(row, phases)]
     games = len(selected)
     players = {row['player'] for row in selected}
-    rows_by_build = {}
-    for row in selected:
-        rows_by_build.setdefault(row['build'], []).append(row)
-
-    builds = sorted(rows_by_build)
-    groups = {}
-    for start in range(0, len(builds), 400):
-        chunk = builds[start:start + 400]
-        marks = ','.join('?' for _ in chunk)
-        # partition 已在主键里，去掉 copies>0（表级 CHECK）后可只读索引。
-        for card in db.execute(
-                'SELECT build,code FROM stat_build_cards '
-                f'WHERE partition=\'extra\' AND build IN ({marks})', chunk):
-            groups.setdefault(card['build'], set()).add(int(card['code']))
+    cached = basis.get('card_sets') or {}
+    keys = {(r['digest'], r['player']) for r in selected}
+    stored = cached.get('extra') or {}
+    missing = keys.difference(stored)
+    from_snapshot = not missing
+    covered = keys - missing
+    add_metric('extra_missing_views', len(missing))
+    fact_at = min((stored[k]['at'] for k in covered), default=now if from_snapshot else None)
+    add_metric('extra_reused_views', len(covered))
+    add_metric('extra_snapshot_hit', int(from_snapshot))
+    add_metric('extra_selected_views', len(keys))
+    with measure('extra_builds_ms'):
+        groups = _build_groups(db, sorted({r['build'] for r in selected}), cached)
 
     mapping, _, _ = reference(db)
     canonical = lambda code: mapping.get(code, (code,))[0]
@@ -54,25 +106,26 @@ def query(db, replay_root, now, filters=None, phases=(), phase_none=False, limit
         for code in build_codes.get(row['build'], ()):
             carried.setdefault(code, set()).add(key)
 
-    # 只读取当前候选小局的额外分区；命中的视角用 carried 精确过滤（与按 selected 连接结果一致），
-    # 不再逐行回表探测临时表——原做法在 8 局在录时占额外卡查询 17 秒里的大部分。
     appeared = {}
     used = {}
-    digests = sorted({row['digest'] for row in selected})
-    for start in range(0, len(digests), 200):
-        chunk = digests[start:start + 200]
-        marks = ','.join('?' for _ in chunk)
-        for fact in db.execute(
-                'SELECT code,digest,player,MAX(appeared) appeared,MAX(used) used '
-                "FROM stat_card_facts WHERE partition='extra' AND digest IN (" + marks + ') '
-                'GROUP BY code,digest,player', chunk):
-            key = (fact['digest'], fact['player'])
-            group = canonical(int(fact['code']))
+    with measure('extra_events_ms'):
+        def events():
+            for key in covered:
+                for code, value, was_used in stored[key]['rows']:
+                    yield key[0], key[1], code, value, was_used
+            if missing:
+                yield from _events(db, missing)
+        facts = events()
+        for digest, player, code, value, was_used in facts:
+            if value != 1 and was_used != 1:
+                continue
+            key = (digest, player)
+            group = canonical(int(code))
             if group not in carried or key not in carried[group]:
                 continue
-            if fact['appeared'] == 1:
+            if value == 1:
                 appeared.setdefault(group, set()).add(key)
-            if fact['used'] == 1:
+            if was_used == 1:
                 used.setdefault(group, set()).add(key)
 
     rows = []
@@ -100,6 +153,34 @@ def query(db, replay_root, now, filters=None, phases=(), phase_none=False, limit
             wins=outcomes['win'], losses=outcomes['loss'], draws=outcomes['draw'], unknown=outcomes['unknown'],
             win_rate=100 * outcomes['win'] / known if known else None,
         ))
+    total = len(rows)
+    shown = rows
+    result = dict(
+        version=1, generated_at=min(float(now),float((basis.get('snapshot') or {}).get('built_at',now)),
+            fact_at if fact_at is not None else now), unit='extra_deck_presence',
+        filters=dict(
+            series=list(filters.series) if filters else [],
+            opponent_series=list(filters.opponent_series) if filters else [],
+            phase=list(phases),
+            sort=sort,
+        ),
+        roster=basis['roster'],
+        classification_revision=basis['classification_revision'],
+        candidate_samples=basis.get('candidate_samples'),
+        selected_samples=games,
+        base=dict(games=games, players=len(players)),
+        data_quality=dict(basis.get('diagnostics') or {}, filter_exclusions=exclusions,
+            card_facts_snapshot_at=fact_at),
+        rows=shown,
+        total=total, shown=len(shown), truncated=len(shown) < total,
+        notes=[] if games else ['当前条件下没有可统计的有效玩家视角。'],
+    )
+
+    return result if limit is None else present(result, sort, limit)
+
+
+def present(source, sort='carry', limit=MAX_ROWS):
+    rows = list(source['rows'])
     if sort == 'players':
         rows.sort(key=lambda row: (-row['carry_players'], -(row['carry_rate'] or -1), row['code']))
     elif sort == 'appearance':
@@ -112,21 +193,5 @@ def query(db, replay_root, now, filters=None, phases=(), phase_none=False, limit
         rows.sort(key=lambda row: (-(row['carry_rate'] if row['carry_rate'] is not None else -1), -row['carry_games'], row['code']))
     total = len(rows)
     shown = rows[:limit]
-    return dict(
-        version=1, generated_at=now, unit='extra_deck_presence',
-        filters=dict(
-            series=list(filters.series) if filters else [],
-            opponent_series=list(filters.opponent_series) if filters else [],
-            phase=list(phases),
-            sort=sort,
-        ),
-        roster=basis['roster'],
-        classification_revision=basis['classification_revision'],
-        candidate_samples=basis.get('candidate_samples'),
-        selected_samples=games,
-        base=dict(games=games, players=len(players)),
-        data_quality=dict(basis.get('diagnostics') or {}, filter_exclusions=exclusions),
-        rows=shown,
-        total=total, shown=len(shown), truncated=len(shown) < total,
-        notes=[] if games else ['当前条件下没有可统计的有效玩家视角。'],
-    )
+    return dict(source, filters=dict(source['filters'],sort=sort), rows=shown,
+                total=total, shown=len(shown), truncated=len(shown) < total)

@@ -198,7 +198,7 @@ def _names(db, replay_root):
 
 def query(db, replay_root, now, row, column, first_player=None, internal_only=False,
           threshold='10', limit=MAX_CARDS, *, data_dir=None, ranges=None,
-          require_basis=False):
+          require_basis=False, start_at=None, end_at=None):
     if not (row is None or isinstance(row, str)) or not (column is None or isinstance(column, str)):
         raise ValueError('卡组条件无效。')
     row = row.strip() if isinstance(row, str) else None
@@ -234,7 +234,7 @@ def query(db, replay_root, now, row, column, first_player=None, internal_only=Fa
             if rank_scope() is not None:
                 rank_scope()['rank_membership_version'] = rank_version
         key = _key(VERSION, ranges, rank_version, row, column, first_player, internal_only,
-                   str(ratio.normalize()), limit,
+                   str(ratio.normalize()), limit, start_at, end_at,
                    (snapshot[0]['stamp'],) if snapshot else (None, revision))
         path = data_dir / 'query-cache' / 'matrix-cell' / (key + '.json')
         cached = _read_result(path, now, _BASIS_MAX_AGE if snapshot else _LIVE_MAX_AGE)
@@ -244,14 +244,29 @@ def query(db, replay_root, now, row, column, first_player=None, internal_only=Fa
             return dict(payload, side_token=_remember_cell_samples(cached['samples']))
 
     if snapshot is None:
-        basis = eligible_views(db, replay_root, now, internal_only, annotate_series=False)
+        basis = None
+        if start_at is not None and end_at is not None and ranges == ('200', '200') and data_dir is not None:
+            from .statistics_daily_views import load_range
+            from .card_series import reference
+            try:
+                basis = load_range(Path(data_dir), db, now, start_at, end_at, reference(db))
+            except (OSError, ValueError, TypeError, KeyError):
+                basis = None
+            if basis is not None:
+                current = rank_scope()
+                if current is not None and current.get('rank_membership_version'):
+                    rank_version = current['rank_membership_version']
+        if basis is None:
+            basis = eligible_views(db, replay_root, now, internal_only, annotate_series=False)
         matched = [dict(view, opponent=opponent)
-                   for view, other_label, opponent in matching_views(db, basis)
+                   for view, other_label, opponent in matching_views(db, basis, start_at=start_at, end_at=end_at)
                    if view['deck_type'] == row and other_label == column]
     else:
         matched = snapshot[1]
     samples = [sample for sample in matched if sample['expires_at'] > now and
-               (first_player is None or sample['first_player'] == int(first_player))]
+               (first_player is None or sample['first_player'] == int(first_player)) and
+               (start_at is None or sample['recorded_at'] >= start_at) and
+               (end_at is None or sample['recorded_at'] < end_at)]
 
     known = [s for s in samples if s['outcome'] in OUTCOMES]
     denominator = len(known)
@@ -323,7 +338,8 @@ def query(db, replay_root, now, row, column, first_player=None, internal_only=Fa
         rank_membership_version=rank_version,
         version=VERSION, row=row, column=column,
         filters=dict(first='all' if first_player is None else ('first' if first_player else 'second'),
-                     internal=bool(internal_only), threshold=str(ratio)),
+                     internal=bool(internal_only), threshold=str(ratio),
+                     start_at=start_at, end_at=end_at),
         perspectives=len(samples), small_games=len({s['digest'] for s in samples}),
         denominator=denominator, unknown=len(samples) - denominator,
         cards=shown, cards_total=total_cards, truncated=total_cards > len(shown),
