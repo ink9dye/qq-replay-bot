@@ -35,6 +35,15 @@ def write(task, state, *, priority, reason=None, total=None, remaining=None,
         payload['ready_until'] = 0  # Backoff/resources are not READY until another enqueue.
     if isinstance(extra, dict):
         payload.update(extra)
+    # Queue eligibility depends on ready_until, not on the frequency of lock polls.
+    # Coalesce only identical, live reservations. Never hide progress or renew a lease here.
+    if (state == 'blocked' and reason in ('batch_lock_busy', 'higher_priority_waiting')
+            and isinstance(previous.get('ready_until'), (int, float))
+            and previous['ready_until'] > payload['updated_at']
+            and isinstance(previous.get('updated_at'), (int, float))
+            and 0 <= payload['updated_at'] - previous['updated_at'] < 15
+            and previous == dict(payload, updated_at=previous['updated_at'])):
+        return previous
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + f'.{os.getpid()}.{threading.get_ident()}.tmp')
@@ -66,7 +75,8 @@ def granted(task, priority, *, now=None):
 
 
 def _key(priority, waiting, now, task):
-    return (max(0, ORDER.get(priority, 2)-int(max(0, now-waiting)//600)), waiting, task)
+    # 后台短批每分钟老化一档；真实前台与资源退让仍由原守卫独立决定。
+    return (max(0, ORDER.get(priority, 2)-int(max(0, now-waiting)//60)), waiting, task)
 
 
 def waiting_higher_priority(priority, *, task=None, now=None, max_age=600):
