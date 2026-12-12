@@ -1,5 +1,7 @@
 # 架构说明（2026-11-02 云端版）
 
+> 2026-12-12 [前台优先与 28 天增量调度设计](../topics/PRECOMPUTE_SCHEDULING_20261130.md)包含读写边界、更新范围、磁盘分配和验收条件。实施状态以 CURRENT_STATE 为准。
+
 > 2026-11-05执行分离已上线：collector的统计与公开录像页面经轻量gateway进入ygo-web，web不可用503；不再在collector运行统计portal或回退渲染。任务板/上传接口仍在collector，QQ独立；数据库与机器资源仍共享。见[SERVICE_BOUNDARIES_20261105.md](../topics/SERVICE_BOUNDARIES_20261105.md)。
 
 ## 总览
