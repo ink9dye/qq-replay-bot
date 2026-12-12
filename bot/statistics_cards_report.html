@@ -19,6 +19,13 @@
 .percent-input span{position:absolute;right:10px;top:50%;transform:translateY(-50%);pointer-events:none}
 #export:not(:disabled)+#exportHint{display:none}
 #result .small-sample :is(td,a){color:#8a958e}
+.date-filter{grid-column:1/-1}
+.date-filter .outcome-segments{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.date-filter .outcome-segments button{border:1px solid #cbd6c9;background:#fff;color:#23352b;border-radius:8px;padding:7px 12px}
+.date-filter .outcome-segments button[aria-pressed="true"]{background:var(--p10-accent-strong,#2f6b4f);color:#fff}
+#customDates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#customDates[hidden]{display:none}
+@media(max-width:520px){#customDates{grid-template-columns:1fr}}
 </style></head>
 <body>
 <nav class="main-nav" aria-label="主要功能"><a href="/statistics">玩家排名</a><a href="/statistics/cards-report" aria-current="page">卡片统计</a><a href="/statistics/cards-extra">额外卡</a><a href="/statistics/matrix">卡组胜率</a><a href="/statistics/recordings">录像筛选</a><a href="/statistics/deck-naming">卡组命名</a></nav>
@@ -31,7 +38,7 @@
     <input id="card-input" type="text" role="combobox" aria-expanded="false" aria-controls="suggest"
            aria-autocomplete="list" autocomplete="off" maxlength="80" placeholder="例如 灰流丽 或 14558127">
     <ul id="suggest" role="listbox" aria-label="卡片候选" hidden></ul>
-    <div class="preset-row"><button id="handtrap-preset" type="button" class="preset-button" title="一键加入屋敷童、灰流丽、尼比鲁、遮蒙者、泡影、G、欢聚友伴三张、圣枪两张、朔夜时雨、骷髅大王、灾祸的根绝者、PSY骨架装备γ/δ与驱动者、守墓的监视者、栗球兽卫、幽鬼兔、调和之天救龙、灵王的波动、圣王的粉碎、霆王的闪光、命王的螺旋及四组组合（PSY两组、泡影/遮蒙者+陨石）" data-ui-button="ui-secondary">手坑套餐</button><button id="board-breaker-preset" type="button" class="preset-button" title="一键加入决斗者之力、大义贼、宇宙性飓风、超融合、圣冠、怠慢之壶、落胤与圣女、心灵防护罩、颉颃胜负、羽毛扫、撒旦老人、球体形、熔岩魔神" data-ui-button="ui-secondary">解牌套餐</button><button id="combo-open" type="button" class="preset-button" data-ui-button="ui-secondary">设定组合</button><button id="handtrap-clear" type="button" class="preset-clear" data-ui-button="ui-text">清空</button></div>
+    <div class="preset-row"><button id="handtrap-preset" type="button" class="preset-button" title="一键加入屋敷童、灰流丽、尼比鲁、遮蒙者、泡影、G、欢聚友伴三张、圣枪两张、朔夜时雨、骷髅大王、灾祸的根绝者、PSY骨架装备γ/δ与驱动者、守墓的监视者、栗球兽卫、幽鬼兔、调和之天救龙、灵王的波动、圣王的粉碎、霆王的闪光、命王的螺旋、D.D.乌鸦及四组组合（PSY两组、泡影/遮蒙者+陨石）" data-ui-button="ui-secondary">手坑套餐</button><button id="board-breaker-preset" type="button" class="preset-button" title="一键加入决斗者之力、大义贼、宇宙性飓风、超融合、圣冠、怠慢之壶、落胤与圣女、心灵防护罩、颉颃胜负、羽毛扫、撒旦老人、球体形、熔岩魔神" data-ui-button="ui-secondary">解牌套餐</button><button id="going-first-preset" type="button" class="preset-button" title="加入三战之才、三战之号、神之警告、神之宣告、神之密告、神之通告、魔封的芳香、红莲之指名者。保留已选卡，不改变先后攻筛选。" data-ui-button="ui-secondary">先手套餐</button><button id="combo-open" type="button" class="preset-button" data-ui-button="ui-secondary">设定组合</button><button id="handtrap-clear" type="button" class="preset-clear" data-ui-button="ui-text">清空</button></div>
     <div id="combo-editor" class="combo-editor" hidden>
       <div class="combo-editor-head"><strong>设定组合</strong><span>AND：组合内每张卡都要在初始手牌中</span></div>
       <label for="combo-input">组合卡片（至少 2 张）</label>
@@ -51,7 +58,7 @@
     <input id="exclude-input" type="text" role="combobox" aria-expanded="false" aria-controls="exclude-suggest"
            aria-autocomplete="list" autocomplete="off" maxlength="80" placeholder="例如 灰流丽 或 14558127">
     <ul id="exclude-suggest" role="listbox" aria-label="起手排除候选" hidden></ul>
-    <div class="preset-row"><button id="exclude-handtrap-preset" type="button" class="preset-button" title="加入手坑套餐25张单卡；多张时要求起手全部不含，已选不会重复" data-ui-button="ui-secondary">手坑套餐</button><button id="exclude-clear" type="button" class="preset-clear" data-ui-button="ui-text">清空</button></div>
+    <div class="preset-row"><button id="exclude-handtrap-preset" type="button" class="preset-button" title="加入手坑套餐26张单卡；多张时要求起手全部不含，已选不会重复" data-ui-button="ui-secondary">手坑套餐</button><button id="exclude-clear" type="button" class="preset-clear" data-ui-button="ui-text">清空</button></div>
     <div id="exclude-chips" class="chips" aria-live="polite"></div>
   </div>
 
@@ -69,6 +76,21 @@
       <label><input type="checkbox" name="phase" value="side_second" checked> Side局·后攻</label>
       <span class="phase-actions"><button type="button" id="phaseAll" data-ui-button="ui-text">全选</button><button type="button" id="phaseNone" data-ui-button="ui-text">全不选</button></span>
     </fieldset>
+
+    <div class="date-filter">
+      <div role="group" aria-label="时间范围" class="outcome-segments">
+        <button type="button" data-days="0">今天</button>
+        <button type="button" data-days="3">近 3 天</button>
+        <button type="button" data-days="7">近 7 天</button>
+        <button type="button" data-days="28">近 28 天</button>
+        <button type="button" data-days="custom" aria-pressed="true">自定义</button>
+      </div>
+      <div id="customDates">
+        <label>开始时间（北京时间）<input id="start" type="datetime-local" step="60"></label>
+        <label>结束时间（北京时间，不含）<input id="end" type="datetime-local" step="60"></label>
+      </div>
+      <small id="dateThresholdHint" class="note" hidden>日期范围已自动切到投入后并放宽样本门槛；近期起手/抽到记录不完整，可手动调整。</small>
+    </div>
 
     <label>统计范围
       <select id="metric">
@@ -122,8 +144,8 @@
 <section id="result" aria-live="polite"></section>
 <details class="method-note"><summary>统计口径</summary><p>选多张卡，同一套条件一次算完；不选卡时按当前条件列出整表。视角单位是玩家—小局，胜率按所选条件下已知胜负平计算，不强制 50%；抽到只含初始／通常／效果抽卡，不含检索回收。点卡名进入单卡详情。</p></details><footer class="data-footer" id="data-footer" hidden></footer></main>
 
-<script src="/statistics/assets/statistics_autocomplete.js?v=20261130scope"></script><script src="/statistics/assets/statistics_samples.js"></script>
-<script src="/statistics/assets/statistics_filter_controls.js?v=20261125ui2"></script><script src="/statistics/assets/statistics_cards_report.js?v=20261130scope"></script>
+<script src="/statistics/assets/statistics_autocomplete.js?v=20261212add"></script><script src="/statistics/assets/statistics_samples.js"></script>
+<script src="/statistics/assets/statistics_filter_controls.js?v=20261210date2"></script><script src="/statistics/assets/statistics_cards_report.js?v=20261212crow26"></script>
 <script src="/statistics/assets/statistics_nav.js?v=20261124ui1"></script>
 </body>
 </html>

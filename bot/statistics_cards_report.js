@@ -10,7 +10,15 @@ const deckPicks = {deck: new Set(), opdeck: new Set()};
 const deckStatus = (message) => { $('status').textContent = message; };
 const deckBatches = Object.fromEntries(['deck', 'opdeck'].map(id => [id,
   window.StatisticsAutocomplete.deckBatch(id, deckPicks[id],
-    () => deckStatus('卡组条件已改，点查询生效。'), undefined, deckStatus)]));
+    () => deckStatus('卡组条件已改，点查询生效。'), undefined, deckStatus, true)]));
+let dateRange = null;
+const updateDateHint = () => {
+  const hint = $('dateThresholdHint');
+  if (!hint) return;
+  hint.hidden = !dateRange?.hasRange();
+  hint.textContent = hint.hidden ? '' : '日期筛选保留当前统计标准和门槛。样本不足时可手动降低门槛。';
+};
+dateRange = window.FilterControls.bindDateRange(updateDateHint);
 
 function createPicker(ids) {
   const picker = { cards: new Map(), suggest: [], active: -1, version: 0, timer: 0 };
@@ -40,12 +48,15 @@ function createPicker(ids) {
     }
     picker.hint();
   };
-  picker.add = (card) => {
-    if (!card || !card.code) return;
-    const code = Number(card.code);
-    if (!picker.cards.has(code)) picker.cards.set(code, card.name || '');
+  picker.addAll = (cards) => {
+    for (const card of cards) {
+      if (!card || !card.code) continue;
+      const code = Number(card.code);
+      if (!picker.cards.has(code)) picker.cards.set(code, card.name || '');
+    }
     picker.render();
   };
+  picker.add = (card) => picker.addAll([card]);
   picker.remove = (code) => {
     picker.cards.delete(code);
     picker.render();
@@ -207,6 +218,7 @@ const HAND_TRAP_PRESET = [
   { code: 97045737, name: '圣王的粉碎' },
   { code: 6325660, name: '霆王的闪光' },
   { code: 42091632, name: '命王的螺旋' },
+  { code: 24508238, name: 'D.D.乌鸦' },
 ];
 const HAND_TRAP_COMBO_PRESET = [
   [{ code: 38814750, name: 'PSY骨架装备·γ' }, { code: 49036338, name: 'PSY骨架驱动者' }],
@@ -220,7 +232,7 @@ const presetButton = $('handtrap-preset');
 presetButton.textContent+='（加入 '+HAND_TRAP_PRESET.length+' 张）';
 if (presetButton) {
   presetButton.addEventListener('click', () => {
-    for (const card of HAND_TRAP_PRESET) targets.add(card);
+    targets.addAll(HAND_TRAP_PRESET);
     let added = 0;
     let skipped = 0;
     for (const pair of HAND_TRAP_COMBO_PRESET) {
@@ -238,7 +250,7 @@ const excludePresetButton = $('exclude-handtrap-preset');
 excludePresetButton.textContent+='（加入 '+HAND_TRAP_PRESET.length+' 张）';
 if (excludePresetButton) {
   excludePresetButton.addEventListener('click', () => {
-    for (const card of HAND_TRAP_PRESET) excludes.add(card);
+    excludes.addAll(HAND_TRAP_PRESET);
   });
 }
 const excludeClearButton = $('exclude-clear');
@@ -259,12 +271,24 @@ const BOARD_BREAKER_PRESET = [
   { code: 10000080, name: '拉之翼神龙-球体形' },
   { code: 102380, name: '熔岩魔神' },
 ];
-const boardPresetButton = $('board-breaker-preset');
-boardPresetButton.textContent+='（加入 '+BOARD_BREAKER_PRESET.length+' 张）';
-if (boardPresetButton) {
-  boardPresetButton.addEventListener('click', () => {
-    for (const card of BOARD_BREAKER_PRESET) targets.add(card);
-  });
+const GOING_FIRST_PRESET = [
+  { code: 25311006, name: '三战之才' },
+  { code: 35269904, name: '三战之号' },
+  { code: 84749824, name: '神之警告' },
+  { code: 41420027, name: '神之宣告' },
+  { code: 78114463, name: '神之密告' },
+  { code: 40605147, name: '神之通告' },
+  { code: 58921041, name: '魔封的芳香' },
+  { code: 43262273, name: '红莲之指名者' },
+];
+for (const [id, cards] of [
+  ['board-breaker-preset', BOARD_BREAKER_PRESET],
+  ['going-first-preset', GOING_FIRST_PRESET],
+]) {
+  const button = $(id);
+  if (!button) continue;
+  button.textContent += '（加入 ' + cards.length + ' 张）';
+  button.addEventListener('click', () => targets.addAll(cards));
 }
 const clearButton = $('handtrap-clear');
 if (clearButton) clearButton.addEventListener('click', () => {
@@ -364,6 +388,7 @@ function collect() {
   p.append('sort', $('sort').value);
   p.append('self_range', $('self_range').value);
   p.append('opponent_range', $('opponent_range').value);
+  if (dateRange) dateRange.params(p);
   return p;
 }
 
@@ -490,6 +515,12 @@ function summary(data) {
   const scope = data.rank_scope || {};
   const range = { 100: '前100', 200: '前200', all: '全部' };
   parts.push('我方 ' + (range[scope.self_range] || '—') + ' / 对手 ' + (range[scope.opponent_range] || '—'));
+  if (f.start_at || f.end_at) {
+    const fmt = (stamp) => new Intl.DateTimeFormat('zh-CN', {month:'2-digit', day:'2-digit',
+      hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZone:'Asia/Shanghai'})
+      .format(stamp * 1000).replaceAll('/', '-');
+    parts.push('时间 ' + (f.start_at ? fmt(f.start_at) : '最早') + ' 至 ' + (f.end_at ? fmt(f.end_at) : '现在') + '（不含）');
+  }
   const self = parts.filter(Boolean).join(' · ');
   const base = data.base || {};
   const line = el('p', '本次结果：' + self, 'summary-line');
@@ -540,6 +571,11 @@ function render(data) {
   for (const line of summary(data)) panel.append(line);
 
   const notes = (data.notes || []).slice();
+  if (data.filters?.metric === 'carried') {
+    notes.push('投入后没有反向组。查看反向胜率和差值请选择起手中、抽到后或使用后。');
+  } else if (data.rows?.some(row => !row.other?.denominator)) {
+    notes.push('反向胜率和差值为 — 表示没有可确认胜负平的反向样本。缺失记录不按未抽到或未使用计算。');
+  }
   const rankScope = data.rank_scope || {};
   const rankUnknown = Number(rankScope.unknown_rank_players) || 0;
   const rankPending = Number(rankScope.pending_rank_players) || 0;
@@ -818,6 +854,7 @@ function resetFields() {
   $('sort').value = 'rate';
   for (const box of document.querySelectorAll('input[name="phase"]')) box.checked = true;
   for (const button of document.querySelectorAll('.tag[aria-pressed="true"]')) button.setAttribute('aria-pressed', 'false');
+  if (dateRange) dateRange.clear();
 }
 
 function reset() {
@@ -835,6 +872,7 @@ async function restore() {
   if (!location.hash || location.hash.length < 2) return;
   resetFields();                         // 先归零，避免 hash 里没写的条件沿用上一次的值
   const params = new URLSearchParams(location.hash.slice(1));
+  if (dateRange) dateRange.restore(params.get('start'), params.get('end'));
   for (const [key, picker] of [['code', targets], ['exclude', excludes]]) {
     for (const raw of params.getAll(key)) {
       const value = Number(raw);
@@ -859,11 +897,14 @@ async function restore() {
     for (const box of document.querySelectorAll('input[name="phase"]')) box.checked = false;
     for (const value of ['main_' + seat, 'side_' + seat]) { const box = phaseBox(value); if (box) box.checked = true; }
   }
-  if (params.get('metric')) $('metric').value = params.get('metric');
+  if (params.get('metric')) {
+    $('metric').value = params.get('metric');
+  }
   if (params.get('self_range')) $('self_range').value = params.get('self_range');
   if (params.get('opponent_range')) $('opponent_range').value = params.get('opponent_range');
   if (params.get('threshold') !== null) $('threshold').value = params.get('threshold');
   if (params.get('min') !== null) $('min').value = params.get('min');
+  updateDateHint();
   if (params.get('sort')) $('sort').value = params.get('sort');
   await run({ push: false });
   // 用响应里的卡名补全标签，避免一直显示"卡号 xxx"。

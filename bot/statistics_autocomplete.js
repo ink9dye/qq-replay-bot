@@ -163,7 +163,7 @@
     };
   }
 
-  function deckBatch(id, picks, submit, chips = document.createElement('span'), batch = null) {
+  function deckBatch(id, picks, submit, chips = document.createElement('span'), batch = null, accumulate = false) {
     const input = document.getElementById(id);
     chips.classList.add('chips');
     chips.setAttribute('aria-live', 'polite');
@@ -193,6 +193,11 @@
           '候选中没有匹配；可缩短关键词、手输后点查询，或等待候选更新。');
         return;
       }
+      if (accumulate && picks.size && new Set([...picks, ...matches]).size > 100) {
+        input.value = '';
+        batch('合并后超过 100 个卡组，已保留原选择。请缩小本次关键词范围。');
+        return;
+      }
       if (matches.length > 100) {
         // Keep one contains condition instead of expanding past the API's
         // explicit-name limit. Ranking is applied by the report before matching.
@@ -203,13 +208,13 @@
         batch('当前范围内匹配 ' + matches.length + ' 个历史卡组名，已保留关键词筛选，点查询生效。');
         return;
       }
-      picks.clear();
+      if (!accumulate) picks.clear();
       for (const name of matches) picks.add(name);
       expanded = true;
       exact = true;
       input.value = '';
       render();
-      batch('已展开 ' + matches.length + ' 个卡组，可移除后点查询。');
+      batch('已选 ' + picks.size + ' 个卡组，可移除后点查询。');
     }
     const filter = deckFilter(id, submit, {confirm: batch ? expand : null, choose: name => {
       if (picks.size >= 100 && !picks.has(name)) return;

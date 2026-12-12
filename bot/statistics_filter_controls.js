@@ -62,3 +62,37 @@ FilterControls.summary=function(filters,describe){
  summary.append(label,edit);filters.before(summary);
  return ()=>{label.textContent=describe();filters.hidden=true;summary.hidden=false};
 };
+
+// 与录像筛选一致：快捷区间按北京时间自然日，开始含、结束不含；自定义为空表示全部时间。
+FilterControls.bindDateRange=function(onChange){
+ const buttons=[...document.querySelectorAll('[data-days]')];
+ const custom=document.getElementById('customDates');
+ const start=document.getElementById('start'),end=document.getElementById('end');
+ if(!buttons.length||!custom||!start||!end)return null;
+ const notify=()=>{if(typeof onChange==='function')onChange()};
+ const customButton=buttons.find(button=>button.dataset.days==='custom')||buttons[buttons.length-1];
+ const select=button=>{for(const item of buttons)item.setAttribute('aria-pressed',String(item===button));custom.hidden=button.dataset.days!=='custom'};
+ for(const button of buttons)button.onclick=()=>{
+  select(button);
+  if(button.dataset.days==='custom'){notify();return;}
+  const today=new Date(new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})+'T00:00:00+08:00');
+  const dateAt=offset=>new Date(today.getTime()+offset*86400000+28800000).toISOString().slice(0,16);
+  start.value=dateAt(1-Math.max(1,Number(button.dataset.days)));
+  end.value=dateAt(1);
+  notify();
+ };
+ start.addEventListener('change',notify);
+ end.addEventListener('change',notify);
+ select(customButton);
+ const trim=value=>value?String(value).slice(0,16):'';
+ return {
+  params(query){
+   if(start.value)query.set('start',start.value+':00+08:00');
+   if(end.value)query.set('end',end.value+':00+08:00');
+   return query;
+  },
+  hasRange(){return Boolean(start.value||end.value)},
+  clear(){start.value='';end.value='';select(customButton);notify();},
+  restore(from,to){start.value=trim(from);end.value=trim(to);select(customButton);notify();},
+ };
+};
