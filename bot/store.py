@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
@@ -167,6 +168,9 @@ class Store:
         initialize_classifications(self._db)
         self._db.execute('CREATE INDEX IF NOT EXISTS stat_card_lookup ON stat_card_facts(code,partition,digest,player)')
         self._db.execute('CREATE INDEX IF NOT EXISTS stat_build_card_lookup ON stat_build_cards(code,partition,build)')
+        # 删除视角时 stat_unused_build_removed 会按 build 查重；没有这个索引会全表扫
+        # stat_views，保留期清理从秒级退化到二十多分钟并长时间占用 Store 锁。
+        self._db.execute('CREATE INDEX IF NOT EXISTS stat_views_build ON stat_views(build)')
         self._commit()
 
     def _commit(self) -> None:
@@ -261,6 +265,22 @@ class Store:
         with self._lock,self._db:
             return apply_names_chunk(self._db,now,config,builds=builds,replay_root=replay_root)
 
+    def enqueue_naming_edits(self, active, now):
+        """Join the collector writer between purge chunks. Plan outside this lock."""
+        from .series_naming import enqueue_edits
+        with self._lock,self._db:
+            enqueue_edits(self._db,active,now)
+
+    def finish_naming_batch(self, builds, started):
+        with self._lock,self._db:
+            self._db.executemany("DELETE FROM stat_naming_queue WHERE fingerprint=? AND queued_at<=?",
+                                 [(fp, started) for fp in builds])
+
+    def fair_naming_batch(self, backlog, limit):
+        from .series_naming import fair_batch
+        with self._lock:
+            return fair_batch(self._db, backlog, limit)
+
     def queued_naming_builds(self, limit=200):
         """改名/历史重算的慢速队列：最早排进来的那批构筑。"""
         from .series_naming import queued_builds
@@ -340,9 +360,16 @@ class Store:
                     self._db.rollback()
 
     def purge_expired_facts(self, now: float) -> int:
-        from .statistics_facts import purge
-        with self._lock, self._db:
-            return purge(self._db, now)
+        """分批删除；每批单独拿锁并让出，选房与查询可在批间继续。"""
+        from .statistics_facts import PURGE_BATCH, purge_chunk
+        total = 0
+        while True:
+            with self._lock, self._db:
+                removed = purge_chunk(self._db, now, PURGE_BATCH)
+            total += removed
+            if removed < PURGE_BATCH:
+                return total
+            time.sleep(0.05)
 
     def fact_versions(self) -> dict:
         """每场事实当前入库的解析版本；启动同步据此跳过重复导入。"""

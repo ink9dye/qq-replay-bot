@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from threading import Lock as _RegistryLock
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -306,12 +307,17 @@ def load_config(data_dir):
 
 
 def version_for(config):
-    """版本串带上等价表版本：等价表更新也会触发全站重算。"""
+    """版本串带上等价表与系列参考表摘要：任一更新都会触发重算（按批，不全量卡死）。"""
     from .card_identity import reference_version as identity_version
+    from .card_series import reference as series_reference
+    parts = [VERSION_PREFIX]
     identity = identity_version(_identity_db())
     if identity:
-        return '%s+%s:%s' % (VERSION_PREFIX, identity[:12], config['config_hash'][:16])
-    return '%s:%s' % (VERSION_PREFIX, config['config_hash'][:16])
+        parts.append(identity[:12])
+    series = (series_reference(_identity_db()) or {}).get('revision')
+    if series:
+        parts.append('r' + series[:12])
+    return '%s:%s' % ('+'.join(parts), config['config_hash'][:16])
 
 
 def normalize_tag(tag):
@@ -1200,11 +1206,51 @@ def scope_builds(db, now, scope='top100', replay_root=None):
     return builds
 
 
+_PLAN_REGISTRIES = {}
+_PLAN_REGISTRY_LOCK = _RegistryLock()
+
+
+def _json_string_keys(value):
+    if isinstance(value, dict):
+        return all(type(key) is str and _json_string_keys(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(_json_string_keys(item) for item in value)
+    return True
+
+
+def _registry_for_plan(catalog, config, names=None):
+    """只给 plan 内部只读消费者复用；公开 build_registry 仍每次返回新对象。"""
+    if (names is not None or not isinstance(catalog, dict)
+            or not isinstance(catalog.get('cards'), dict)
+            or any(type(code) is not int for code in catalog['cards'])
+            or not _json_string_keys(config)):
+        return build_registry(catalog, config, names)
+    identities = _identity_reference()
+    try:
+        # 保留字典插入顺序：别名定义的先后也可能是输入的一部分。
+        raw = json.dumps([catalog, config, identities], ensure_ascii=False,
+                         separators=(',', ':')).encode('utf-8')
+    except (TypeError, ValueError):
+        return build_registry(catalog, config, names)
+    key = hashlib.sha256(raw).digest()
+    with _PLAN_REGISTRY_LOCK:
+        cached = _PLAN_REGISTRIES.get(key)
+    if cached is not None:
+        return cached
+    registry = build_registry(catalog, config, names)
+    if identities == _identity_reference():
+        with _PLAN_REGISTRY_LOCK:
+            _PLAN_REGISTRIES[key] = registry
+            while len(_PLAN_REGISTRIES) > 2:
+                del _PLAN_REGISTRIES[next(iter(_PLAN_REGISTRIES))]
+    return registry
+
+
 def plan(db, now, config, catalog=None, names=None, builds=None, scope='top100',
          replay_root=None):
     """计算命名计划（不写库）。返回 summary + rows。"""
     catalog = catalog_from_db(db, catalog)
-    registry = build_registry(catalog, config, names)
+    registry = _registry_for_plan(catalog, config, names)
     if builds is None:
         if scope == 'latest':
             builds = (latest_main_builds(db, replay_root, now) if replay_root is not None
@@ -1483,3 +1529,116 @@ def main(argv=None):
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
+
+def edited_fields(before, after, catalog, names):
+    """Return affected card numbers and previous labels, or None for global settings."""
+    local = {'groups', 'exceptions', 'config_hash'}
+    if any(before.get(k) != after.get(k) for k in before.keys() | after.keys() if k not in local):
+        return None
+    a, b = [build_registry(catalog, c, names) for c in (before, after)]
+    fields = ('groups', 'members', 'core_members', 'core_classes', 'ancestors', 'small_names')
+    labels = {name for key in fields for name in a[key].keys() | b[key].keys()
+              if a[key].get(name) != b[key].get(name)}
+    codes = {code for reg in (a, b) for name in labels
+             for key in ('members','core_members') for code in reg[key].get(name, ())}
+    for key in ('card_groups', 'core_card_groups', 'optional_card_groups'):
+        codes.update(code for code in a[key].keys() | b[key].keys()
+                     if a[key].get(code) != b[key].get(code))
+    if a['keywords'] != b['keywords']:
+        for code in names:
+            if str(code).isdigit() and candidate_fields(code,catalog,a,names,before) != candidate_fields(
+                    code,catalog,b,names,after):
+                codes.add(int(code))
+    return sorted(codes), sorted(labels & a['groups'].keys())
+
+
+def edited_builds(db, now, change, version):
+    """Read only. Include unknown game numbers at normal priority."""
+    candidates = set()
+    if change is None:
+        candidates.update(pending_builds(db, now, version))
+    else:
+        codes, labels = change
+        for start in range(0, len(codes), 300):
+            chunk = codes[start:start+300]
+            marks = ','.join('?' for _ in chunk)
+            candidates.update(r[0] for r in db.execute(
+                "SELECT build FROM stat_build_cards WHERE partition IN ('main','extra') "
+                f"AND code IN ({marks})", chunk))
+        if labels:
+            wanted = set(labels)
+            candidates.update(fp for fp, tag in db.execute('SELECT build,series FROM stat_build_series')
+                              if tag in wanted)
+            candidates.update(fp for fp, text in db.execute(
+                'SELECT fingerprint,deck_type FROM stat_builds WHERE deck_type IS NOT NULL')
+                              if any(label in text for label in wanted))
+    active = {}
+    ordered = sorted(candidates)
+    for start in range(0, len(ordered), 300):
+        chunk = ordered[start:start+300]
+        marks = ','.join('?' for _ in chunk)
+        for fp, first in db.execute(
+                'SELECT x.build,MAX(m.game_no=1) FROM stat_views x '
+                'JOIN stat_games g ON g.digest=x.digest JOIN stat_builds b ON b.fingerprint=x.build '
+                'LEFT JOIN stat_match_identity m ON m.digest=x.digest '
+                f'WHERE x.build IN ({marks}) AND g.expires_at>? AND b.classification_version IS NOT ? '
+                'GROUP BY x.build', [*chunk,now,version]):
+            active[fp] = 'edit-first' if first else 'edit'
+    return active
+
+
+def enqueue_edits(db, active, now):
+    db.executemany("INSERT INTO stat_naming_queue(fingerprint,reason,queued_at) VALUES(?,?,?) "
+                   "ON CONFLICT(fingerprint) DO UPDATE SET reason=CASE "
+                   "WHEN excluded.reason='edit-first' THEN excluded.reason ELSE reason END",
+                   [(fp, reason, now) for fp,reason in active.items()])
+
+
+def fair_batch(db, backlog, limit):
+    """Share each existing batch between regular work, oldest pending and first games."""
+    share = max(1, limit//5)
+    oldest = queued_builds(db, limit)
+    first = [r[0] for r in db.execute(
+        "SELECT q.fingerprint FROM stat_naming_queue q JOIN stat_builds b ON b.fingerprint=q.fingerprint "
+        "WHERE q.reason='edit-first' ORDER BY q.queued_at,q.fingerprint LIMIT ?", (limit,))]
+    return list(dict.fromkeys(oldest[:share] + backlog[:share] + first + oldest + backlog[:limit]))[:limit]
+
+
+def collect_edits(store, data_dir, config, now):
+    """One cursor into the existing config backups. Replay safely after interruption."""
+    from contextlib import closing
+    from .statistics_card_names import index
+    root = Path(data_dir)/'config-backups'
+    root.mkdir(exist_ok=True)
+    cursor = root/'series-naming.cursor'
+    current = config['config_hash']
+    previous = cursor.read_text(encoding='ascii').strip() if cursor.exists() else ''
+    if previous == current:
+        return 0
+    active = {}
+    backups = sorted(root.glob('series-naming.*.json'), reverse=True)
+    # Without a cursor, skip redundant saves and use the most recent distinct backup.
+    # A missing known backup requires the normal conservative active-scope fallback.
+    if previous or backups:
+        before = None
+        for path in backups:
+            try:
+                old = normalize_config(json.loads(path.read_text(encoding='utf-8-sig')))
+            except (ValueError, TypeError, KeyError):
+                continue
+            if old['config_hash'].startswith(previous) and old['config_hash'] != current:
+                before = old
+                break
+        catalog = reference_catalog(Path(data_dir)/'card-series-reference.json')
+        if catalog['status'] != 'ready':
+            raise ValueError('series reference unavailable')
+        change = edited_fields(before,config,catalog,index(data_dir)) if before else None
+        with closing(sqlite3.connect(store.path.resolve().as_uri()+'?mode=ro', uri=True, timeout=1)) as db:
+            active = edited_builds(db,now,change,version_for(config))
+        if active:
+            store.enqueue_naming_edits(active,now)
+    tmp = cursor.with_suffix('.cursor.tmp')
+    tmp.write_text(current,encoding='ascii')
+    tmp.replace(cursor)
+    return len(active)
