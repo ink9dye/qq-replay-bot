@@ -20,15 +20,22 @@ def metadata(facts, digests):
         for start in range(0, len(values), 400):
             chunk = values[start:start + 400]
             marks = ','.join('?' for _ in chunk)
-            pairs = {}
-            for digest, player in facts.execute(
-                    'SELECT digest,player FROM stat_views WHERE digest IN (%s)' % marks, chunk):
-                pairs.setdefault(digest, set()).add(player)
-            for digest, session, number, first, players in db.execute(
+            # Fetch the small proof side first. Only its candidates require
+            # pair lookups in the main database. All checks below still apply.
+            candidates = db.execute(
                     'SELECT c.digest,c.session,c.number,c.first_digest,c.players '
                     'FROM confirmations c JOIN confirmations a ON a.digest=c.first_digest '
                     'AND a.session=c.session AND a.number=1 AND a.players=c.players '
-                    'WHERE c.digest IN (%s)' % marks, chunk):
+                    'WHERE c.digest IN (%s)' % marks, chunk).fetchall()
+            if not candidates:
+                continue
+            keys = sorted({row[0] for row in candidates})
+            marks = ','.join('?' for _ in keys)
+            pairs = {}
+            for digest, player in facts.execute(
+                    'SELECT digest,player FROM stat_views WHERE digest IN (%s)' % marks, keys):
+                pairs.setdefault(digest, set()).add(player)
+            for digest, session, number, first, players in candidates:
                 if (type(number) is int and 1 <= number <= 20
                         and session == 'verified-log:' + first
                         and sorted(pairs.get(digest, ())) == json.loads(players)

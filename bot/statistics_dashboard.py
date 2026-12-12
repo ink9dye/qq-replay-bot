@@ -2,7 +2,6 @@
 from pathlib import Path
 import time
 from .top100 import eligible_views
-from .statistics_match_identity import identity_metadata
 from .web_perf_metrics import measure
 
 RANK_MAX_AGE_SECONDS = 3600
@@ -14,12 +13,17 @@ def _data_dir(db):
 
 def resolve_ranks(db, people, now):
     """给缺失名次的玩家查官方名次；先用本地缓存（1 小时内），再走有界查询。"""
+    resolve_player_ranks(_data_dir(db), people, now)
+
+
+def resolve_player_ranks(data_dir, people, now):
+    """Enrich a finished selection without holding its SQLite read transaction."""
     missing = [p for p in people if not (isinstance(p.get('rank'), int) and p['rank'] > 0)]
     if not missing:
         return
     from .statistics_rank_cache import load as cache_load
     from .statistics_rank_scope import ranks_for, persist_ranks
-    cached = cache_load(_data_dir(db), now)
+    cached = cache_load(data_dir, now)
     need = []
     for person in missing:
         name = str(person['player'])
@@ -32,15 +36,23 @@ def resolve_ranks(db, people, now):
         return
     fresh = ranks_for(sorted(set(need)), now)
     if fresh:
-        persist_ranks(_data_dir(db), fresh)
+        persist_ranks(data_dir, fresh)
         for person in missing:
             value = fresh.get(str(person['player']))
             if value and value > 0:
                 person['rank'] = value
 
 
+def _observation_kind(row):
+    # Use game identity, independent of whether a unique deck anchor was
+    # available. Both fields come from the same eligible_views context.
+    if row.get('observed_game_no') == 1 and row.get('observed_identity_confirmed'):
+        return 'confirmed_first_game'
+    return 'post_side' if (row.get('observed_game_no') or 0) > 1 else 'initial_status_unknown'
+
+
 def population(db, replay_root, now, player=None, allowed_digests=None, resolve_rank=True,
-               *, include_details=True, latest_details_only=False, light_build=False, players=None):
+               *, include_details=True, latest_details_only=False, light_build=False, players=None, with_diagnostics=True):
     # 官方名单/录像里的玩家名可能带首尾空格（如 rank 71 “chatLDS ”）；
     # 统一在入口去掉边界空格，SQL 侧用 TRIM 兼容仍带空格的历史记录。
     if player is not None:player=player.strip()
@@ -50,7 +62,7 @@ def population(db, replay_root, now, player=None, allowed_digests=None, resolve_
         catalog=reference(db)
     basis=eligible_views(db,replay_root,now,player=player,check_files=False,series_catalog=catalog,
                          annotate_series=include_details and not latest_details_only,
-                         with_diagnostics=include_details and (
+                         with_diagnostics=with_diagnostics and include_details and (
                              (player is None and players is None) or not latest_details_only),
                          scoped_quality=light_build,players=players)
     if allowed_digests is not None:basis['views']=[r for r in basis['views'] if r['digest'] in allowed_digests]
@@ -62,7 +74,6 @@ def population(db, replay_root, now, player=None, allowed_digests=None, resolve_
         from .card_series import annotate
         with measure('build_series_ms'):
             annotate(db, list(latest.values()), catalog, persist=not light_build)
-    metadata=identity_metadata(db,{r['digest'] for r in latest.values()}) if include_details else {}
     people=[]
     for member in basis['roster']['members']:
         name=member['player'].strip()
@@ -70,42 +81,55 @@ def population(db, replay_root, now, player=None, allowed_digests=None, resolve_
         if row:
             person.update(observed=True,deck_type=row['deck_type'])
         if row and include_details:
-            meta=metadata.get(row['digest'])
             person.update(classification_status=row['classification_status'],
                 label_source=row.get('label_source'),label_score=row.get('label_score'),
                 series=row['series'],series_status=row['series_status'],recorded_at=row['recorded_at'],expires_at=row['expires_at'],
-                observation_kind='confirmed_first_game' if meta and meta[1:]==(1,True) else 'post_side' if meta and meta[1]>1 else 'initial_status_unknown')
+                observation_kind=_observation_kind(row))
         people.append(person)
     requested = players if players is not None else (player,) if player is not None else ()
     absent = latest.keys() & set(requested) - {p['player'] for p in people}
     for name in sorted(absent):
-        row=latest[name];meta=metadata.get(row['digest'])
+        row=latest[name]
         person=dict(player=name,rank=None,points=None,observed=True,deck_type=row['deck_type'])
         if include_details:
             person.update(classification_status=row['classification_status'],series=row['series'],series_status=row['series_status'],
                 recorded_at=row['recorded_at'],expires_at=row['expires_at'],
-                observation_kind='confirmed_first_game' if meta and meta[1:]==(1,True) else 'post_side' if meta and meta[1]>1 else 'initial_status_unknown')
+                observation_kind=_observation_kind(row))
         people.append(person)
     if resolve_rank:
         resolve_ranks(db, people, now)
     return basis,latest,people
 
 
-def search_players(db,replay_root,now,text):
+def search_players(db,replay_root,now,text,*,resolve_rank=True,roster_lookup=None):
     if not text or len(text)>128:raise ValueError('invalid_search')
     needle=text.casefold()
-    names={r[0]for r in db.execute('SELECT player FROM stat_current_top100 UNION SELECT player FROM subscriptions UNION SELECT DISTINCT player FROM stat_views')if needle in r[0].casefold()}
+    with measure('player_names_ms'):
+        # Deduplicate across the three sources once, after matching. Keep
+        # Python casefold and ordering, including names with boundary spaces.
+        names={r[0] for r in db.execute(
+            'SELECT player FROM stat_current_top100 UNION ALL SELECT player FROM subscriptions '
+            'UNION ALL SELECT DISTINCT player FROM stat_views') if needle in r[0].casefold()}
     selected = [name.strip() for name in sorted(names)[:30]]
     if not selected:
         return dict(people=[],limited=False)
-    _,_,people=population(db,replay_root,now,resolve_rank=False,latest_details_only=True,
-                          light_build=True,players=tuple(sorted(set(selected))))
+    if roster_lookup is not None:
+        with measure('player_roster_ms'):
+            cached = roster_lookup(db, selected, now)
+        if cached is not None:
+            from .web_perf_metrics import add_metric
+            add_metric('player_roster_hit', 1)
+            return dict(people=cached, limited=len(names)>30)
+    with measure('player_population_ms'):
+        _,_,people=population(db,replay_root,now,resolve_rank=False,latest_details_only=True,
+                              light_build=True,players=tuple(sorted(set(selected))))
     by_name = {}
     for person in people:
         by_name.setdefault(person['player'], person)
     result=[dict(by_name[name]) if name in by_name else
             dict(player=name,rank=None,points=None,observed=False) for name in selected]
-    resolve_ranks(db,result,now)
+    if resolve_rank:
+        resolve_ranks(db,result,now)
     return dict(people=result,limited=len(names)>30)
 
 

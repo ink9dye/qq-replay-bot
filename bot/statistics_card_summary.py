@@ -125,7 +125,8 @@ def refresh_build(db, build, now=None):
     data = encode_build(rows)
     if data:
         db.execute('INSERT INTO stat_build_card_sets VALUES(?,?,?) ON CONFLICT(build) DO UPDATE '
-                   'SET data=excluded.data,updated_at=excluded.updated_at',
+                   'SET data=excluded.data,updated_at=excluded.updated_at '
+                   'WHERE stat_build_card_sets.data<>excluded.data',
                    (build, data, float(now or time.time())))
     else:
         db.execute('DELETE FROM stat_build_card_sets WHERE build=?', (build,))
@@ -137,7 +138,8 @@ def refresh_view(db, digest, player, now=None):
     data = encode_view(rows)
     if data:
         db.execute('INSERT INTO stat_view_card_sets VALUES(?,?,?,?) '
-                   'ON CONFLICT(digest,player) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at',
+                   'ON CONFLICT(digest,player) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at '
+                   'WHERE stat_view_card_sets.data<>excluded.data',
                    (digest, player, data, float(now or time.time())))
     else:
         db.execute('DELETE FROM stat_view_card_sets WHERE digest=? AND player=?', (digest, player))

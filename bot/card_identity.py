@@ -32,26 +32,32 @@ def verify_alias(row,target):
 def reference(db):
     database=next((r[2] for r in db.execute('PRAGMA database_list') if r[1]=='main'),None)
     if not database:return {},None,'exact'
-    path=Path(database).parent/'card-equivalence.json'
-    if not path.is_file():return {},None,'exact'
+    return reference_for_dir(Path(database).parent)[:3]
+
+
+def reference_for_dir(data_dir):
+    """Share the validated identity index with readers without a DB connection."""
+    path=Path(data_dir)/'card-equivalence.json'
+    if not path.is_file():return {},None,'exact',{}
     try:
         stamp=(path.stat().st_mtime_ns,path.stat().st_size)
         key=_cache_key(path)
         if key not in _cache or _cache[key][0]!=stamp:
             raw=path.read_bytes();value=json.loads(raw.decode('utf-8'))
             if value['version']!=1:raise ValueError('unsupported_identity_reference')
-            index={}
+            index={};names={}
             for group in value['groups']:
                 canonical=group['canonical'];codes=group['codes']
                 if type(canonical) is not int or canonical not in codes or not codes or len(codes)>1000:
                     raise ValueError('invalid_identity_group')
+                if isinstance(group.get('name'),str):names[canonical]=group['name'].strip()
                 for member in codes:
                     if type(member) is not int or member<=0 or member in index:raise ValueError('overlapping_identity_group')
                     index[member]=(canonical,sorted(codes))
-            _cache[key]=(stamp,index,hashlib.sha256(raw).hexdigest())
-        _,index,version=_cache[key]
-        return index,version,'verified_same_name_effect'
-    except (OSError,ValueError,KeyError,TypeError):return {},None,'invalid_reference_exact_only'
+            _cache[key]=(stamp,index,hashlib.sha256(raw).hexdigest(),names)
+        _,index,version,names=_cache[key]
+        return index,version,'verified_same_name_effect',names
+    except (OSError,ValueError,KeyError,TypeError):return {},None,'invalid_reference_exact_only',{}
 
 
 def codes(db,code):

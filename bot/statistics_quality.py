@@ -25,6 +25,14 @@ _CACHE = {'key': None, 'at': 0.0, 'excluded': frozenset(), 'stats': {}}
 _MAX_AGE = 600.0
 _KNOWN = ('win', 'loss', 'draw')
 
+# Keep the first predicate identical to deploy/stat_views_unknown_outcome.sql.
+# A missing result on just one side is insufficient: the opposite perspective
+# may still settle this game. Old databases can execute the same query.
+_UNKNOWN_GAMES = """SELECT DISTINCT v.digest FROM stat_views v
+WHERE coalesce(v.outcome, '') NOT IN ('win','loss','draw')
+  AND NOT EXISTS (SELECT 1 FROM stat_views other
+                  WHERE other.digest=v.digest AND other.outcome IN ('win','loss','draw'))"""
+
 
 def enable(value=True):
     global _ENABLED, _CONFIGURED
@@ -154,9 +162,7 @@ def excluded_for_views(db, rows):
     try:
         with measure('build_quality_ms'):
             with measure('build_quality_unknown_sql_ms'):
-                unknown = {row[0] for row in db.execute(
-                    'SELECT digest FROM stat_views GROUP BY digest '
-                    'HAVING MAX(CASE WHEN outcome IN (?, ?, ?) THEN 1 ELSE 0 END)=0', _KNOWN)}
+                unknown = {row[0] for row in db.execute(_UNKNOWN_GAMES)}
             with measure('build_quality_identity_ms'):
                 meta = identity_metadata(db, sorted(wanted | unknown))
             bad_sessions = {item[0] for digest in unknown if (item := meta.get(digest))

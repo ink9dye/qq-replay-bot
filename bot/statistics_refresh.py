@@ -6,10 +6,12 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from uuid import uuid4
 from contextvars import ContextVar
+from weakref import WeakValueDictionary
 
-from .web_perf_metrics import _current, request_metrics
+from .web_perf_metrics import _current, measure, request_metrics
 
 MAX_KEYS = 256
 MAX_BYTES = 64 * 1024 * 1024
@@ -17,7 +19,7 @@ MAX_AGE = 1800
 COOLDOWN = 30
 JOB_TIMEOUT_SECONDS = 300
 HEAVY_KINDS = frozenset(('card-report', 'cards-extra', 'card-table', 'matrix',
-                         'recordings', 'roster', 'group-list'))
+                         'recordings', 'roster', 'group-list', 'card-combo', 'card-metrics'))
 QUERY_DEADLINE = ContextVar('statistics_query_deadline', default=None)
 
 
@@ -33,6 +35,10 @@ class QueryRefresh:
         self.directory=Path(database).parent/'query-cache'/'last-success'
         self.log=Path(database).parent/'logs'/'statistics-query-timings.jsonl'
         self.lock=threading.Lock();self.items=OrderedDict();self.pending={};self.errors=OrderedDict()
+        # The state lock protects maps and queue admission only. Same-key
+        # loads and publications share a gate for as long as callers need it.
+        self._gates = WeakValueDictionary()
+        self._file_commit = threading.Lock()
         self.jobs=queue.Queue(maxsize=8)
         self.light_jobs=queue.Queue(maxsize=2)
         self.durations=OrderedDict()
@@ -48,6 +54,19 @@ class QueryRefresh:
         if key[0] in ('card-options','deck-options'):name='labels-'+name
         return self.directory/(name+'.json')
 
+    def _gate(self, key):
+        with self.lock:
+            gate = self._gates.get(key)
+            if gate is None:
+                gate = threading.Lock()
+                self._gates[key] = gate
+            return gate
+
+    def _compatible(self, key, payload):
+        from .statistics_rank_scope import ranked_key, membership_matches
+        return isinstance(payload, dict) and (
+            not ranked_key(key) or membership_matches(self.database, payload, allow_stale=True))
+
     def _read(self,key):
         try:
             path=self._path(key)
@@ -55,15 +74,41 @@ class QueryRefresh:
             item=json.loads(path.read_text(encoding='utf8'))
             age_limit=7*86400 if key[0] in ('card-options','deck-options') else MAX_AGE
             if not 0<=time.time()-item['saved']<=age_limit:return None
-            result=item['result'];result[2]=result[2].encode('utf8')
-            if result[0]!=200 or not isinstance(result[3],dict) or not isinstance(json.loads(result[2]),dict):return None
+            result=item['result']
+            if (not isinstance(result, list) or len(result) != 4 or result[0] != 200
+                    or not isinstance(result[1], str) or not isinstance(result[2], str)
+                    or not isinstance(result[3], dict) or not self._compatible(key, json.loads(result[2]))):
+                return None
+            result[2]=result[2].encode('utf8')
             stamp = item.get('stamp') if key[0] in ('card-report', 'matrix') else None
             if isinstance(stamp, list) and all(isinstance(part, list) for part in stamp):
                 stamp = tuple(tuple(part) for part in stamp)
             else:
                 stamp = None
             return dict(saved=item['saved'],stamp=stamp,result=tuple(result),size=len(result[2]))
-        except (OSError,ValueError,TypeError,KeyError,IndexError):return None
+        except (OSError,ValueError,TypeError,KeyError,IndexError,OverflowError,RecursionError):return None
+
+    def _load_locked(self, key):
+        """Caller holds only this key's gate. Published items are immutable."""
+        with self.lock:
+            item = self.items.get(key)
+            if item is not None:
+                return item
+        with measure('refresh_read_ms'):
+            item = self._read(key)
+        if item is not None:
+            with self.lock:
+                self._remember(key, item)
+        return item
+
+    def _lookup(self, key):
+        # A completed result is usable even while its file is being written.
+        with self.lock:
+            item = self.items.get(key)
+            if item is not None:
+                return item
+        with self._gate(key):
+            return self._load_locked(key)
 
     def _remember(self,key,item):
         self.items[key]=item;self.items.move_to_end(key)
@@ -71,9 +116,10 @@ class QueryRefresh:
             self.items.popitem(last=False)
 
     @staticmethod
-    def _present(item,state,refreshing=None):
+    def _present(item,state,refreshing=None,*,payload=None):
         status,kind,body,headers=item['result']
-        payload=json.loads(body)
+        if payload is None:
+            payload=json.loads(body)
         payload['_query_refresh']=dict(state=state,saved_at=item['saved'],refreshing=(state=='refreshing' if refreshing is None else refreshing))
         extra=dict(headers,**{'X-Statistics-State':state,'X-Statistics-Saved-At':str(item['saved'])})
         return status,kind,json.dumps(payload,ensure_ascii=False).encode('utf8'),extra
@@ -107,106 +153,198 @@ class QueryRefresh:
             elapsed_ms=round(elapsed * 1000), job_id=job_id,
         ), ensure_ascii=False).encode(), {'Retry-After':'5'}
 
+    def _admit_locked(self, key, compute, version, *, due, background):
+        '''Join existing work or reserve one slot. Never wait under self.lock.'''
+        if key in self.pending:
+            event, job_id = self.pending[key]
+            return event, job_id, 'pending'
+        if not due or (background and (self.pending or not self.jobs.empty())):
+            return None, None, 'deferred'
+        jobs = self.jobs if key[0] in HEAVY_KINDS else self.light_jobs
+        event, job_id, queued = threading.Event(), uuid4().hex, time.monotonic()
+        try:
+            jobs.put_nowait((key, compute, version, event, queued, job_id))
+        except queue.Full:
+            return None, None, 'queue_full'
+        self.pending[key] = (event, job_id)
+        self.job_states[key] = dict(enqueued=queued, started=None)
+        return event, job_id, 'pending'
+
+    @staticmethod
+    def _version(version):
+        try:
+            return version()
+        except OSError:
+            return None
+
+    def _fresh(self, key, item, stamp, ttl, candidate):
+        # Misses and already-stale hits do not need a live roster lookup.
+        if (item is None or not 0 <= time.time() - item['saved'] <= ttl
+                or not (candidate or (stamp is not None and item['stamp'] == stamp))):
+            return False, None
+        from .statistics_rank_scope import ranked_key, membership_matches
+        if not ranked_key(key):
+            return True, None
+        with measure('refresh_membership_ms'):
+            payload = json.loads(item['result'][2])
+            return membership_matches(self.database, payload), payload
+
     def get(self,key,compute,version,ttl,wait=1.0,background=False):
-        candidate=key[0] in ('deck-candidates','card-table','group-list')
-        labels=key[0] in ('card-options','deck-options')
-        maximum=7*86400 if labels else (ttl if candidate else MAX_AGE)
-        try:stamp=version()
-        except OSError:stamp=None
-        now=time.time()
-        with self.lock:
-            item=self.items.get(key)
-            if item is None:
-                item=self._read(key)
-                if item:self._remember(key,item)
-            if item:
-                from .statistics_rank_scope import ranked_key, membership_matches
-                ranked = ranked_key(key)
-                payload = json.loads(item['result'][2])
-                if ranked and not membership_matches(self.database, payload, allow_stale=True):
-                    self.items.pop(key, None)
-                    item = None
-            rank_current = (not item or not ranked or membership_matches(self.database, payload))
-            age=now-item['saved'] if item else MAX_AGE+1
-            if item and rank_current and 0<=age<=ttl and (candidate or (stamp is not None and item['stamp']==stamp)):
-                self.items.move_to_end(key)
-                self._observe('result', item.get('job_id'))
-                return self._present(item,'fresh')
-            event, job_id = self.pending.get(key, (None, None))
-            outcome = 'pending' if event is not None else 'deferred'
-            error=self.errors.get(key)
-            # A WAL heartbeat must not trigger a full recompute every few seconds.
-            # A result outside its exact version is always explicitly stale.
-            duration=self.durations.get(key,0)
-            minimum=max(300 if key[0]=='roster' else 30,min(300,duration*2))
-            if candidate:minimum=ttl
-            if background:minimum=max(minimum,ttl,duration*3)
-            retry_blocked=error and now-error[0]<COOLDOWN
-            usable=item is not None and 0<=age<=maximum
-            # A cold label request must enter the regular bounded queue. Warm
-            # labels can still return their last result and refresh in spare time.
-            if labels and not usable:
-                background=False
-            spare=not background or (not self.pending and self.jobs.empty())
-            if event is None and (item is None or age>=minimum) and not retry_blocked and spare:
-                event = threading.Event()
-                job_id = uuid4().hex
-                try:
-                    jobs = self.jobs if key[0] in HEAVY_KINDS else self.light_jobs
-                    jobs.put_nowait((key, compute, version, event, time.monotonic(), job_id))
-                    self.pending[key] = (event, job_id)
-                    self.job_states[key] = dict(enqueued=time.monotonic(), started=None)
-                    outcome = 'pending'
-                except queue.Full:
-                    event, job_id = None, None
-                    outcome = 'queue_full'
-            if usable:
-                self.items.move_to_end(key)
-                result_id = item.get('job_id')
-                # A worker publishes the payload before persisting it and waking waiters.
-                refreshing = event is not None and job_id != result_id
-                self._observe('refreshing' if refreshing else 'result',
-                              job_id if refreshing else result_id)
-                return self._present(item, 'refreshing' if refreshing else 'stale')
-            if retry_blocked:
-                self._observe(error[3], error[2])
-                return error[1]
+        candidate = key[0] in ('deck-candidates','card-table','group-list','card-combo','card-metrics')
+        labels = key[0] in ('card-options','deck-options')
+        maximum = 7*86400 if labels else (ttl if candidate else MAX_AGE)
+        stamp = self._version(version)
+        while True:
+            item = self._lookup(key)
+            fresh, payload = self._fresh(key, item, stamp, ttl, candidate)
+            with self.lock:
+                # The worker can publish while we read the rank index. Never
+                # admit duplicate work or label its new result with our check.
+                if self.items.get(key) is not item:
+                    continue
+                now = time.time()
+                age = now - item['saved'] if item else MAX_AGE + 1
+                usable = item is not None and 0 <= age <= maximum
+                if usable:
+                    self.items.move_to_end(key)
+                if fresh and usable and age <= ttl:
+                    state, refreshing, job_id = 'fresh', False, item.get('job_id')
+                    break
+                error = self.errors.get(key)
+                retry_blocked = error and now - error[0] < COOLDOWN
+                duration = self.durations.get(key, 0)
+                minimum = max(300 if key[0] == 'roster' else 30, min(300, duration * 2))
+                if candidate:
+                    minimum = ttl
+                if background:
+                    minimum = max(minimum, ttl, duration * 3)
+                if labels and not usable:
+                    background = False
+                event, job_id, outcome = self._admit_locked(
+                    key, compute, version, due=not retry_blocked and (item is None or age >= minimum),
+                    background=background)
+                if usable:
+                    refreshing = event is not None and job_id != item.get('job_id')
+                    state = 'refreshing' if refreshing else 'stale'
+                    if not refreshing:
+                        job_id = item.get('job_id')
+                break
+
+        if usable:
+            self._observe('refreshing' if refreshing else 'result', job_id)
+            return self._present(item, state, payload=payload)
+        if retry_blocked:
+            self._observe(error[3], error[2])
+            return error[1]
         if event and not background:
             event.wait(wait)
-            try:stamp=version()
-            except OSError:stamp=None
             with self.lock:
-                item=self.items.get(key)
-                if item and 0<=time.time()-item['saved']<=maximum:
-                    state='fresh' if key not in self.pending and stamp is not None and item['stamp']==stamp else 'stale'
-                    self._observe('result', item.get('job_id'))
-                    return self._present(item,state,refreshing=key in self.pending)
-                error=self.errors.get(key)
-                if error:
-                    self._observe(error[3], error[2])
-                    return error[1]
-                if event.is_set():
-                    outcome = 'no_result'
+                item = self.items.get(key)
+                error = self.errors.get(key)
+                active = self.pending.get(key)
+            if item and 0 <= time.time() - item['saved'] <= maximum:
+                refreshing = active is not None and active[1] != item.get('job_id')
+                stamp = self._version(version)
+                fresh, payload = self._fresh(key, item, stamp, ttl, candidate)
+                self._observe('result', item.get('job_id'))
+                return self._present(item, 'fresh' if fresh and not refreshing else 'stale',
+                                     refreshing=refreshing, payload=payload)
+            # An earlier failure may still be recorded while a retry runs.
+            if error and error[2] == job_id:
+                self._observe(error[3], error[2])
+                return error[1]
+            if event.is_set():
+                outcome = 'no_result'
         return self._pending_reply(key, job_id, outcome)
 
+    def derive(self, key, source, transform):
+        '''Serialize one selector only. Never let a late reader roll back its file.'''
+        if source[0] != 200:
+            item = self._lookup(key)
+            if item and 0 <= time.time() - item['saved'] <= MAX_AGE:
+                with self.lock:
+                    refreshing = key in self.pending
+                return self._present(item, 'stale', refreshing=refreshing)
+            return source
+
+        saved = float(source[3]['X-Statistics-Saved-At'])
+        state = source[3]['X-Statistics-State']
+        metadata = json.loads(source[2])
+        refreshing = metadata.get('_query_refresh', {}).get('refreshing', False)
+        membership = metadata.get('rank_membership_version')
+        del metadata
+        with self._gate(key):
+            item = self._load_locked(key)
+            payload = None
+            if item is not None and item['saved'] == saved:
+                payload = json.loads(item['result'][2])
+            # Precomputed timestamps can have only second precision.
+            if payload is None or payload.get('rank_membership_version') != membership:
+                result = transform(source)
+                if result[0] != 200:
+                    return result
+                payload = json.loads(result[2])
+                derived = dict(saved=saved, stamp=None, result=result, size=len(result[2]))
+                if ((item is None or item['saved'] < saved) and derived['size'] <= MAX_BYTES // 2
+                        and self._compatible(key, payload)):
+                    with self.lock:
+                        self._remember(key, derived)
+                    self._persist(key, derived)
+                item = derived
+        return self._present(item, state, refreshing=refreshing, payload=payload)
+
     def _persist(self,key,item):
+        # The result is already visible. Disk errors must not convert it into
+        # a failed job or hide it from later callers.
+        with measure('refresh_persist_ms'):
+            try:
+                self._write_file(key, item)
+            except OSError:
+                metrics = _current.get()
+                if metrics is not None:
+                    metrics['refresh_persist_error'] = True
+
+    def _write_file(self,key,item):
+        tmp = None
         try:
             self.directory.mkdir(parents=True,exist_ok=True)
             result=list(item['result']);result[2]=result[2].decode('utf8')
-            path=self._path(key);tmp=path.with_suffix('.tmp')
+            path=self._path(key)
             document = dict(saved=item['saved'], result=result)
             if key[0] in ('card-report', 'matrix'):
                 document['stamp'] = item['stamp']
-            tmp.write_text(json.dumps(document,ensure_ascii=False),encoding='utf8')
+            # Derived selectors can be published by concurrent request threads.
+            with NamedTemporaryFile(mode='w', encoding='utf8', dir=self.directory,
+                                    suffix='.tmp', delete=False) as handle:
+                tmp = Path(handle.name)
+                json.dump(document, handle, ensure_ascii=False)
             tmp.chmod(0o600)
-            tmp.replace(path)
-            paths=sorted(self.directory.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)
-            total=0
-            for i,p in enumerate(paths):
-                total+=p.stat().st_size
-                age_limit=7*86400 if p.name.startswith('labels-') else MAX_AGE
-                if i>=MAX_KEYS or total>MAX_BYTES or time.time()-p.stat().st_mtime>age_limit:p.unlink(missing_ok=True)
-        except OSError:pass
+            with self._file_commit:
+                tmp.replace(path)
+            tmp = None
+            files = []
+            for path in self.directory.glob('*.json'):
+                try:
+                    files.append((path, path.stat()))
+                except FileNotFoundError:
+                    continue
+            total, now = 0, time.time()
+            files.sort(key=lambda entry: entry[1].st_mtime_ns, reverse=True)
+            for i, (path, stat) in enumerate(files):
+                total += stat.st_size
+                age_limit = 7*86400 if path.name.startswith('labels-') else MAX_AGE
+                if i >= MAX_KEYS or total > MAX_BYTES or now - stat.st_mtime > age_limit:
+                    try:
+                        # A concurrent writer may have replaced this name
+                        # since our directory snapshot. Never unlink its file.
+                        with self._file_commit:
+                            if path.stat() == stat:
+                                path.unlink(missing_ok=True)
+                    except FileNotFoundError:
+                        continue
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
 
     def _worker(self, jobs=None):
         jobs = self.jobs if jobs is None else jobs
@@ -225,16 +363,20 @@ class QueryRefresh:
                 if started - enqueued >= JOB_TIMEOUT_SECONDS:
                     raise QueryTimeout('queued_timeout')
                 stamp=version();result=compute();status=result[0]
-                if status == 200:
-                    from .statistics_rank_scope import ranked_key, membership_matches
-                    if ranked_key(key) and not membership_matches(self.database, json.loads(result[2]), allow_stale=True):
+                payload = json.loads(result[2]) if status == 200 and len(result[2]) <= MAX_BYTES // 2 else None
+                if isinstance(payload, dict):
+                    if not self._compatible(key, payload):
                         from .eligible_snapshot import ResourceBusy
                         raise ResourceBusy('rank_membership_changed')
-                if status==200 and len(result[2])<=MAX_BYTES//2 and isinstance(json.loads(result[2]),dict):
+                    del payload
                     outcome = 'result'
                     item=dict(saved=time.time(),stamp=stamp,result=result,size=len(result[2]),job_id=job_id)
-                    with self.lock:self._remember(key,item)
-                    self._persist(key,item)
+                    with self._gate(key):
+                        with self.lock:
+                            self._remember(key, item)
+                            self.errors.pop(key, None)
+                        event.set()
+                        self._persist(key,item)
                 elif status!=200:
                     outcome = 'lock_timeout' if metrics.get('lock_timeout') else 'failed'
                     with self.lock:self.errors[key]=(time.time(),result,job_id,outcome)
@@ -247,6 +389,13 @@ class QueryRefresh:
                     with self.lock:
                         self.errors[key] = (time.time(), result, job_id, outcome)
             except Exception as exc:
+                # Record code locations only: exception text may contain query
+                # values or credentials and must stay out of shared diagnostics.
+                import traceback
+                metrics['error_type'] = type(exc).__name__
+                metrics['error_frames'] = [
+                    '%s:%s:%d' % (Path(frame.filename).name, frame.name, frame.lineno)
+                    for frame in traceback.extract_tb(exc.__traceback__)[-6:]]
                 status=500
                 if isinstance(exc,ValueError):status=400
                 code=getattr(exc,'code',None)

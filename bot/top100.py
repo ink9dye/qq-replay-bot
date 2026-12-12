@@ -123,8 +123,22 @@ def snapshot(db,now):
     return state
 
 
-def eligible_views(db,replay_root,now,internal_only=False,scope='default',series_catalog=None,player=None,check_files=True,annotate_series=True,with_diagnostics=True,*,reuse_context=False,scoped_quality=False,players=None):
-    """不聚合的动态有效视角：掉榜立即无效，重回恢复未到期事实。"""
+def _player_pairs(db, digests):
+    """Keep restricted player requests on view_pairs' indexed lookup path."""
+    from .statistics_match_identity import view_pairs
+    keys = list(digests)
+    pairs = {}
+    for start in range(0, len(keys), 400):
+        pairs.update(view_pairs(db, set(keys[start:start + 400])))
+    return pairs
+
+
+def eligible_views(db,replay_root,now,internal_only=False,scope='default',series_catalog=None,player=None,check_files=True,annotate_series=True,with_diagnostics=True,*,reuse_context=False,scoped_quality=False,players=None,digests=None):
+    """不聚合的动态有效视角：掉榜立即无效，重回恢复未到期事实。
+
+    digests 只用于增量快照：把同一套 SQL/配对/名次过滤限制在给定 digest 集合，
+    仍是原来的一次真实输出，不改变口径。
+    """
     from .share import safe_replay_file
     from .card_series import reference,annotate,SEMANTICS
     series_catalog=series_catalog or reference(db)
@@ -175,6 +189,12 @@ def eligible_views(db,replay_root,now,internal_only=False,scope='default',series
             sql+='AND v.player IN ('+','.join('?' for _ in players)+') '
             params+=tuple(players)
         if wide_population:sql=sql.replace('JOIN stat_current_top100 m ON m.player=v.player','LEFT JOIN stat_current_top100 m ON m.player=v.player')
+        if digests is not None:
+            values=[str(digest) for digest in digests]
+            if not values:
+                return dict(roster=state,classification_revision=revision,views=[],diagnostics=diagnostics,series_reference=series_reference)
+            sql+='AND v.digest IN ('+','.join('?' for _ in values)+') '
+            params+=tuple(values)
         rows=[dict(r) for r in db.execute(sql+'ORDER BY g.recorded_at,v.digest,v.player_index',params)]
     if statistics_quality.enabled(db):
         excluded=(statistics_quality.excluded_for_views(db, rows)
@@ -228,11 +248,18 @@ def eligible_views(db,replay_root,now,internal_only=False,scope='default',series
         else:
             alive={row['digest']: True for row in rows}
     if annotate_series:
-        annotate(db,rows,series_catalog)
+        # Scoped quality callers are short-lived/light builds: compute the same
+        # selected rows without loading or rewriting the whole persistent cache.
+        annotate(db,rows,series_catalog,persist=not scoped_quality)
     from .statistics_match_identity import identity_context, inherit_first_game_types, view_pairs
     # Rank filtering and match identity use the same actual opponent pairs.
     pairs = None
-    if population_scope is not None:
+    if scoped_quality and (player is not None or players is not None):
+        # A busy player's history can cross the wide-population scan threshold.
+        # Fetch both participants, even when the opponent was not selected.
+        with measure('eligible_pairs_ms'):
+            pairs = _player_pairs(db, {row['digest'] for row in rows})
+    elif population_scope is not None:
         with measure('eligible_pairs_ms'):
             pairs = view_pairs(db, {row['digest'] for row in rows}) if rows else {}
     # Only eligible, source-present first games may supply a later game's identity.

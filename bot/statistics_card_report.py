@@ -214,7 +214,7 @@ def _report_opponents(db, views, catalog, filters, cached=None, *, with_series=F
 
 
 @timed('card_report_select_ms')
-def _selected_rows(db, replay_root, now, filters):
+def _selected_rows(db, replay_root, now, filters, basis=None):
     """与 card_statistics.query 相同的资格与筛选顺序，只执行一次。"""
     f = filters or Filters()
     if f.first_player is not None and type(f.first_player) is not bool:
@@ -222,16 +222,17 @@ def _selected_rows(db, replay_root, now, filters):
     catalog = series_reference(db)
     # 优先读后台刷新的资格快照（同范围、同 internal 标志才算命中）；未命中一律回原路径，
     # 不做半份结果，也不在请求里触发全量重算。
-    from .eligible_snapshot import report_basis, resource_state, ResourceBusy
-    basis = report_basis(db, replay_root, now, f, catalog)
     if basis is None:
-        # 没有兼容快照才回原路径；先看资源预算，宁可可读的明确状态，也不排几分钟队。
-        reason = resource_state('request')
-        if reason:
-            raise ResourceBusy(reason)
-        # 卡报不展示资格诊断：跳过两条全表 COUNT（空闲约 1.6 秒，I/O 紧张时放大数十倍）。
-        basis = eligible_views(db, replay_root, now, f.internal_only, f.scope, catalog,
-                               annotate_series=bool(f.series), with_diagnostics=False)
+        from .eligible_snapshot import report_basis, resource_state, ResourceBusy
+        basis = report_basis(db, replay_root, now, f, catalog, build_missing=True)
+        if basis is None:
+            # 没有兼容快照才回原路径；先看资源预算，宁可可读的明确状态，也不排几分钟队。
+            reason = resource_state('request')
+            if reason:
+                raise ResourceBusy(reason)
+            # 卡报不展示资格诊断：跳过两条全表 COUNT（空闲约 1.6 秒，I/O 紧张时放大数十倍）。
+            basis = eligible_views(db, replay_root, now, f.internal_only, f.scope, catalog,
+                                   annotate_series=bool(f.series), with_diagnostics=False)
     opponents = {}
     if f.opponent_types or f.opponent_series or f.opponent_no60:
         with measure('card_report_opponents_ms'):
@@ -298,7 +299,7 @@ def _merge_fact_rows(rows, partition):
 @timed('card_report_query_ms')
 def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshold='1',
           min_games=0, sort='people', partition='auto', limit=MAX_ROWS, exclude=(), phases=(), phase_none=False,
-          combos=()):
+          combos=(), basis=None):
     codes = parse_codes(codes)
     exclude = parse_codes(exclude)
     combos = parse_combos(combos)
@@ -308,9 +309,9 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
     wanted_partition = parse_partition(partition)
     threshold = threshold_value(threshold)
     min_games = parse_min_games(min_games)
-    limit = parse_limit(limit)
+    limit = None if limit is None else parse_limit(limit)
 
-    basis, selected, exclusions = _selected_rows(db, replay_root, now, filters)
+    basis, selected, exclusions = _selected_rows(db, replay_root, now, filters, basis)
     if phase_none:
         selected = []
     elif phases:
@@ -616,9 +617,7 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
             else:
                 unknown += 1
         games = wins + losses + draws
-        if not games or games < min_games:
-            continue
-        if base['denominator'] and Decimal(games) * 100 < threshold * base['denominator']:
+        if not games:
             continue
         rate = fraction(wins, games, unknown)
         other = win_rate(other_rows)
@@ -726,6 +725,77 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
         ))
     rows.extend(combo_rows)
 
+    eligible = len(rows)
+    shown = rows
+    notes = []
+    snapshot = basis.get('snapshot') or {}
+    if snapshot.get('stale'):
+        age_minutes = max(1, int(round(float(snapshot.get('age') or 0.0) / 60.0)))
+        notes.append('资格数据截至 %s（约 %d 分钟前）；后台刷新未完成，先展示最近一次成功结果。'
+                     % (time.strftime('%m-%d %H:%M', time.localtime(float(snapshot['built_at']))),
+                        age_minutes))
+    elif float(snapshot.get('age') or 0.0) >= 300.0:
+        # 快照在有效期内但已过一轮刷新：明确给出实际数据时间，不让人以为是刚刚的数据。
+        age_minutes = max(1, int(round(float(snapshot.get('age') or 0.0) / 60.0)))
+        notes.append('资格数据截至 %s（约 %d 分钟前），此后新增对局尚未计入。'
+                     % (time.strftime('%m-%d %H:%M', time.localtime(float(snapshot['built_at']))),
+                        age_minutes))
+    if (filters and (filters.start_at is not None or filters.end_at is not None)
+            and metric in ('opening', 'drawn')):
+        complete = sum(1 for row in selected if row.get('draw_complete'))
+        if selected and complete * 10 < len(selected):
+            notes.append('所选日期范围的抽卡/起手记录不完整，抽到/起手小局会明显偏低；建议改用投入后或使用后。')
+    result = dict(
+        version=2,
+        generated_at=min(float(now), float(snapshot.get('built_at', now))),
+        unit='player_small_game_perspective',
+        filters=dict(deck=list(filters.deck_types) if filters else [],
+                     opponent=list(filters.opponent_types) if filters else [],
+                     deck_no60=bool(filters and filters.deck_no60),
+                     opponent_no60=bool(filters and filters.opponent_no60),
+                     series=list(filters.series) if filters else [],
+                     opponent_series=list(filters.opponent_series) if filters else [],
+                     seat='all' if not filters or filters.first_player is None else ('first' if filters.first_player else 'second'),
+                     start_at=filters.start_at if filters else None,
+                     end_at=filters.end_at if filters else None,
+                     phase=list(phases),
+                     metric=metric, threshold=str(threshold), min_games=min_games,
+                     sort=sort_key, partition=wanted_partition, exclude=list(exclude)),
+        roster=roster,
+        classification_revision=basis['classification_revision'],
+        series_reference=basis['series_reference'],
+        candidate_samples=len(basis['views']),
+        selected_samples=len(selected),
+        selected_games=len(game_digests(selected)),
+        data_quality=dict(basis['diagnostics'], filter_exclusions=exclusions,
+                          filter_exclusion_unit='first_failing_filter_per_perspective',
+                          excluded_by_opening=excluded_by_opening,
+                          snapshot_at=snapshot.get('built_at'),
+                          card_facts_snapshot_at=snapshot.get('built_at') if cached_facts_used else None,
+                          snapshot_age_seconds=snapshot.get('age'),
+                          snapshot_stale=bool(snapshot.get('stale'))),
+        base=dict(denominator=base['denominator'], wins=base['wins'], rate=base['percentage'],
+                  unknown=base['unknown_samples']),
+        rows=shown,
+        total=eligible,
+        shown=len(shown),
+        truncated=len(shown) < eligible,
+        notes=notes,
+    )
+
+    return result if limit is None else present(result, threshold, min_games, sort_key, limit, codes)
+
+
+def present(source, threshold='1', min_games=0, sort='people', limit=MAX_ROWS, codes=()):
+    """Presentation only; never change the selected population or denominator."""
+    threshold = threshold_value(threshold)
+    min_games = parse_min_games(min_games)
+    sort_key = parse_sort(sort)
+    limit = parse_limit(limit)
+    denominator = source['base']['denominator']
+    rows = [r for r in source['rows'] if r.get('is_combo') or
+            (r['games'] >= min_games and
+             (not denominator or Decimal(r['games']) * 100 >= threshold * denominator))]
     # 同名异画只保留卡号最小的那一行；统计已按 identity 合并，直接去重即可。
     by_name = {}
     for row in rows:
@@ -752,55 +822,15 @@ def query(db, replay_root, now, codes=(), filters=None, metric='drawn', threshol
 
     eligible = len(rows)
     shown = rows[:limit]
-    notes = []
-    snapshot = basis.get('snapshot') or {}
-    if snapshot.get('stale'):
-        age_minutes = max(1, int(round(float(snapshot.get('age') or 0.0) / 60.0)))
-        notes.append('资格数据截至 %s（约 %d 分钟前）；后台刷新未完成，先展示最近一次成功结果。'
-                     % (time.strftime('%m-%d %H:%M', time.localtime(float(snapshot['built_at']))),
-                        age_minutes))
-    elif float(snapshot.get('age') or 0.0) >= 300.0:
-        # 快照在有效期内但已过一轮刷新：明确给出实际数据时间，不让人以为是刚刚的数据。
-        age_minutes = max(1, int(round(float(snapshot.get('age') or 0.0) / 60.0)))
-        notes.append('资格数据截至 %s（约 %d 分钟前），此后新增对局尚未计入。'
-                     % (time.strftime('%m-%d %H:%M', time.localtime(float(snapshot['built_at']))),
-                        age_minutes))
-    if codes and not eligible:
-        notes.append('所选条件下没有达到门槛的卡；可放宽条件或降低样本占比。')
+    notes = [n for n in source['notes'] if not n.startswith((
+        '所选时间范围内没有达到当前门槛的卡；', '所选条件下没有达到门槛的卡；', '共 '))]
+    filters = dict(source['filters'], threshold=str(threshold), min_games=min_games, sort=sort_key)
+    if not eligible:
+        if filters.get('start_at') is not None or filters.get('end_at') is not None:
+            notes.append('所选时间范围内没有达到当前门槛的卡；可降低最少小局或样本占比，或切换统计范围。')
+        elif codes:
+            notes.append('所选条件下没有达到门槛的卡；可放宽条件或降低样本占比。')
     if eligible > len(shown):
         notes.append('共 %d 行达到门槛，只显示前 %d 行。' % (eligible, len(shown)))
-    return dict(
-        version=2,
-        generated_at=min(float(now), float(snapshot.get('built_at', now))),
-        unit='player_small_game_perspective',
-        filters=dict(deck=list(filters.deck_types) if filters else [],
-                     opponent=list(filters.opponent_types) if filters else [],
-                     deck_no60=bool(filters and filters.deck_no60),
-                     opponent_no60=bool(filters and filters.opponent_no60),
-                     series=list(filters.series) if filters else [],
-                     opponent_series=list(filters.opponent_series) if filters else [],
-                     seat='all' if not filters or filters.first_player is None else ('first' if filters.first_player else 'second'),
-                     phase=list(phases),
-                     metric=metric, threshold=str(threshold), min_games=min_games,
-                     sort=sort_key, partition=wanted_partition, exclude=list(exclude)),
-        roster=roster,
-        classification_revision=basis['classification_revision'],
-        series_reference=basis['series_reference'],
-        candidate_samples=len(basis['views']),
-        selected_samples=len(selected),
-        selected_games=len(game_digests(selected)),
-        data_quality=dict(basis['diagnostics'], filter_exclusions=exclusions,
-                          filter_exclusion_unit='first_failing_filter_per_perspective',
-                          excluded_by_opening=excluded_by_opening,
-                          snapshot_at=snapshot.get('built_at'),
-                          card_facts_snapshot_at=snapshot.get('built_at') if cached_facts_used else None,
-                          snapshot_age_seconds=snapshot.get('age'),
-                          snapshot_stale=bool(snapshot.get('stale'))),
-        base=dict(denominator=base['denominator'], wins=base['wins'], rate=base['percentage'],
-                  unknown=base['unknown_samples']),
-        rows=shown,
-        total=eligible,
-        shown=len(shown),
-        truncated=len(shown) < eligible,
-        notes=notes,
-    )
+    return dict(source, filters=filters, rows=shown, total=eligible, shown=len(shown),
+                truncated=len(shown) < eligible, notes=notes)

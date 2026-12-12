@@ -251,13 +251,16 @@ def query(db,replay_root,code,partition,now,filters=None,matchups_enabled=False,
     series_catalog=series_reference(db)
     card_identity=identity(db,code);codes=card_identity['codes']
     if f.first_player is not None and type(f.first_player) is not bool:raise ValueError('invalid_order_filter')
-    basis=eligible_views(db,replay_root,now,f.internal_only,f.scope,series_catalog,
-                         annotate_series=bool(f.series))
+    from .eligible_snapshot import report_basis
+    basis=report_basis(db,replay_root,now,f,series_catalog,build_missing=True)
+    if basis is None:
+        basis=eligible_views(db,replay_root,now,f.internal_only,f.scope,series_catalog,
+                             annotate_series=bool(f.series))
     candidates=basis['views']
     opponents = {}
     if f.opponent_types or f.opponent_series or f.opponent_no60:
         from .statistics_card_report import _report_opponents
-        opponents = _report_opponents(db, candidates, series_catalog, f)
+        opponents = _report_opponents(db, candidates, series_catalog, f, basis.get('opponents'))
     placeholders=','.join('?' for _ in codes)
     selected=[]
     filter_exclusions={key:0 for key in ('deck_type','series','opponent_type','opponent_series','first_player','start_at','end_at')}
@@ -299,7 +302,8 @@ def query(db,replay_root,code,partition,now,filters=None,matchups_enabled=False,
     for row in selected:groups.setdefault(row['deck_type'],[]).append(row)
     roster={k:v for k,v in basis['roster'].items() if k!='members'}
     roster['member_count']=len(basis['roster']['members'])
-    result=dict(card=card_identity['canonical_card'],card_identity=card_identity,partition=partition,unit='player_small_game_perspective',filters=asdict(f),
+    result=dict(generated_at=min(float(now),float((basis.get('snapshot') or {}).get('built_at',now))),
+        card=card_identity['canonical_card'],card_identity=card_identity,partition=partition,unit='player_small_game_perspective',filters=asdict(f),
         roster=roster,classification_revision=basis['classification_revision'],candidate_samples=len(candidates),
         series_reference=basis['series_reference'],
         data_quality=dict(basis['diagnostics'],filter_exclusions=filter_exclusions,

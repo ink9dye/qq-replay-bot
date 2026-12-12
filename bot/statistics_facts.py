@@ -368,7 +368,25 @@ def visible_games(db, replay_root, now):
     return result
 
 
-def purge(db, now):
-    before = db.execute('SELECT COUNT(*) FROM stat_games').fetchone()[0]
-    db.execute('DELETE FROM stat_games WHERE expires_at<=?', (float(now),))
-    return before - db.execute('SELECT COUNT(*) FROM stat_games').fetchone()[0]
+PURGE_BATCH = 10
+
+
+def purge_chunk(db, now, batch=PURGE_BATCH):
+    """删一批到期事实并提交；单批提交避免一个事务把 WAL 撑到几百 MB 并长时间锁库。"""
+    digests = [row[0] for row in db.execute(
+        'SELECT digest FROM stat_games WHERE expires_at<=? LIMIT ?', (float(now), int(batch)))]
+    if not digests:
+        return 0
+    marks = ','.join('?' * len(digests))
+    db.execute(f'DELETE FROM stat_games WHERE digest IN ({marks})', digests)
+    db.commit()
+    return len(digests)
+
+
+def purge(db, now, batch=PURGE_BATCH):
+    total = 0
+    while True:
+        removed = purge_chunk(db, now, batch)
+        total += removed
+        if removed < batch:
+            return total
