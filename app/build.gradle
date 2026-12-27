@@ -11,8 +11,8 @@ android {
         applicationId 'com.moecard.watch'
         minSdk 26
         targetSdk 34
-        versionCode 24
-        versionName '2.2.1'
+        versionCode 28
+        versionName '2.5.1'
         vectorDrawables { useSupportLibrary true }
     }
 

@@ -21,6 +21,18 @@ import kotlin.text.Charsets
  */
 class MoeCardApi {
 
+    /** 官方公开排名只含积分，绝不携带自建服务的凭据。 */
+    internal fun standings(): HomeRoster {
+        val request = Request.Builder().url(BASE + "/ygopro/arena/users?o=pt")
+            .header("User-Agent", "MoeCardQuery/2.5.1").build()
+        val call = client.newCall(request)
+        call.timeout().timeout(12, TimeUnit.SECONDS)
+        return call.execute().use { r ->
+            require(r.isSuccessful)
+            officialStandings(org.json.JSONArray(r.body!!.string()))
+        }
+    }
+
     fun profile(username: String): ArenaProfile {
         val name = username.trim()
         return cache("profile:$name", TTL_SHORT) {

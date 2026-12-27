@@ -5,4 +5,7 @@
     <color name="teal_200">#FF03DAC5</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- 2.3 清爽现代 -->
+    <color name="app_bg">#FFF4F5F7</color>
+    <color name="brand_blue">#FF2457F5</color>
 </resources>

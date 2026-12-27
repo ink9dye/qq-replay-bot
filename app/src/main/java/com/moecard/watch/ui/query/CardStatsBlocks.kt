@@ -501,6 +501,19 @@ private fun WinrateBlock(state: Load<CardWinrate>, retry: () -> Unit) {
                 Spacer(Modifier.height(4.dp))
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
+            // 携卡胜率：服务端 2026-11-30 新增字段，旧服务端没有时三项都是 null，整块不显示。
+            if (w.carried != null || w.mainCarried != null || w.sideCarried != null) {
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(6.dp))
+                Text("携卡胜率", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    RateCell("综合", w.carried, Modifier.weight(1f))
+                    RateCell("主卡局", w.mainCarried, Modifier.weight(1f))
+                    RateCell("Side局", w.sideCarried, Modifier.weight(1f))
+                }
+            }
             if (w.rows.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider()

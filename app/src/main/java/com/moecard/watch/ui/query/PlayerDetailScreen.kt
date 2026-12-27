@@ -1,5 +1,10 @@
 package com.moecard.watch.ui.query
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import com.moecard.watch.ui.theme.Brand
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -551,11 +556,7 @@ private fun OverviewTab(state: PlayerDetailViewModel.OfficialState) {
         is PlayerDetailViewModel.OfficialState.Ready -> {
             val p = state.profile
             Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp)) {
-                Row {
-                    StatCard("当前DP", fmt(p.pt), Modifier.weight(1f))
-                    StatCard("竞技排名", if (p.arenaRank > 0) "${p.arenaRank}" else "—", Modifier.weight(1f))
-                    StatCard("胜率", "${p.winRate}%", Modifier.weight(1f))
-                }
+                DpHeroCard(p, state.matches)
                 Spacer(Modifier.height(8.dp))
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -597,6 +598,52 @@ private fun OverviewTab(state: PlayerDetailViewModel.OfficialState) {
                 )
             }
         }
+    }
+}
+
+/** 概览页顶部：DP 放大成页面焦点，下面一行排名 / 胜率 / 总场次。 */
+@Composable
+private fun DpHeroCard(p: ArenaProfile, matches: List<ArenaMatch>) {
+    val curve = dpCurve(matches.takeLast(10))
+    val delta = if (curve.size >= 2) curve.last() - curve.first() else null
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(
+                "当前 DP",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.outline,
+            )
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(fmt(p.pt), style = MaterialTheme.typography.displaySmall)
+                if (delta != null) {
+                    Spacer(Modifier.width(10.dp))
+                    val up = delta >= 0
+                    Text(
+                        (if (up) "▲ " else "▼ ") + fmt(if (up) delta else -delta) + " / 近 ${curve.size - 1} 局",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (up) Brand.Win else Brand.Lose,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = Brand.Line2)
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth()) {
+                HeroStat("竞技排名", if (p.arenaRank > 0) "#${p.arenaRank}" else "—", Modifier.weight(1f))
+                HeroStat("胜率", "${p.winRate}%", Modifier.weight(1f))
+                HeroStat("总场次", "${p.athleticAll}", Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(value, style = MaterialTheme.typography.titleMedium)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
     }
 }
 
@@ -778,30 +825,34 @@ fun DeckCardsList(data: BuildData, deckLabel: String? = null) {
             CompletenessChip("副卡组", data.sideComplete)
             Spacer(Modifier.weight(1f))
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            val toolLauncher = LocalToolLauncher.current
-            if (toolLauncher != null) {
-                // 把这套构筑带进计算器（两个计算器共用同一份卡组）
-                TextButton(onClick = {
-                    ToolDeckStore.set(ToolDeck.fromBuild(deckLabel ?: "卡组", data))
-                    toolLauncher(ToolKind.SMALL_WORLD)
-                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Text("小世界", maxLines = 1)
-                }
-                TextButton(onClick = {
-                    ToolDeckStore.set(ToolDeck.fromBuild(deckLabel ?: "卡组", data))
-                    toolLauncher(ToolKind.CANNON)
-                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Text("联立炮", maxLines = 1)
-                }
-            }
-            TextButton(onClick = {
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(onClick = {
                 scope.launch {
                     val msg = openYdkInYgomobile(ctx, deckLabel ?: "卡组", data)
                     Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
                 }
-            }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            }, contentPadding = PaddingValues(horizontal = 14.dp), shape = RoundedCornerShape(10.dp)) {
                 Text("导入 YGOMobile", maxLines = 1)
+            }
+            val toolLauncher = LocalToolLauncher.current
+            if (toolLauncher != null) {
+                // 把这套构筑带进计算器（两个计算器共用同一份卡组）
+                OutlinedButton(onClick = {
+                    ToolDeckStore.set(ToolDeck.fromBuild(deckLabel ?: "卡组", data))
+                    toolLauncher(ToolKind.SMALL_WORLD)
+                }, contentPadding = PaddingValues(horizontal = 14.dp), shape = RoundedCornerShape(10.dp)) {
+                    Text("小世界", maxLines = 1)
+                }
+                OutlinedButton(onClick = {
+                    ToolDeckStore.set(ToolDeck.fromBuild(deckLabel ?: "卡组", data))
+                    toolLauncher(ToolKind.CANNON)
+                }, contentPadding = PaddingValues(horizontal = 14.dp), shape = RoundedCornerShape(10.dp)) {
+                    Text("联立炮", maxLines = 1)
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -814,14 +865,18 @@ fun DeckCardsList(data: BuildData, deckLabel: String? = null) {
             // 分区即使一张都没采集到也照样展示，避免「副卡组不完整 → 整块消失」
             val cards = byPartition[key].orEmpty()
             Card(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
                 colors = CardDefaults.outlinedCardColors(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    Text(
-                        "$label · ${cards.sumOf { it.copies }} 张",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        Text(
+                            "${cards.sumOf { it.copies }} 张",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
                     if (cards.isEmpty()) {
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -832,10 +887,11 @@ fun DeckCardsList(data: BuildData, deckLabel: String? = null) {
                         return@Column
                     }
                     Spacer(Modifier.height(8.dp))
-                    cards.sortedByDescending { it.copies }.chunked(3).forEach { row ->
+                    // 5 列卡图：一屏能看完大半个主卡组，点卡片从底部弹出效果
+                    cards.sortedByDescending { it.copies }.chunked(DECK_COLUMNS).forEach { row ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             row.forEach { card ->
                                 DeckCardTile(
@@ -844,11 +900,11 @@ fun DeckCardsList(data: BuildData, deckLabel: String? = null) {
                                     onClick = { selected = card },
                                 )
                             }
-                            repeat(3 - row.size) {
+                            repeat(DECK_COLUMNS - row.size) {
                                 Spacer(Modifier.weight(1f))
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                     }
                 }
             }
@@ -859,40 +915,37 @@ fun DeckCardsList(data: BuildData, deckLabel: String? = null) {
     }
 }
 
-/** 单张卡：卡图 + 数量角标 + 卡名；点开看效果。 */
+private const val DECK_COLUMNS = 5
+
+/** 单张卡：卡图 + 右下数量角标（2 张以上才显示）；卡名和效果点开看。 */
 @Composable
 private fun DeckCardTile(card: BuildCard, modifier: Modifier, onClick: () -> Unit) {
-    Column(
+    Box(
         modifier
-            .clip(RoundedCornerShape(6.dp))
+            .aspectRatio(59f / 86f)
+            .clip(RoundedCornerShape(5.dp))
             .clickable(onClick = onClick),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(59f / 86f)) {
-            CardImage(
-                code = card.code,
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)),
-                contentScale = ContentScale.Crop,
-            )
+        CardImage(
+            code = card.code,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
+        if (card.copies > 1) {
             Surface(
-                color = Color(0xCC000000),
-                shape = RoundedCornerShape(bottomStart = 6.dp),
-                modifier = Modifier.align(Alignment.TopEnd),
+                color = Color(0xD014181F),
+                shape = RoundedCornerShape(4.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp),
             ) {
                 Text(
                     "×${card.copies}",
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = Color.White,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
         }
-        Text(
-            card.name ?: "#${card.code}",
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 3.dp),
-        )
     }
 }
 
@@ -931,24 +984,46 @@ private fun CardEffectDialog(card: BuildCard, onDismiss: () -> Unit) {
             state = CardInfoState.Failed(e.message ?: "效果加载失败")
         }
     }
-    AlertDialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(card.name ?: "卡片 #${card.code}") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                CardImage(
-                    code = card.code,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "卡号 ${card.code}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
+            ) {
+                Row {
+                    CardImage(
+                        code = card.code,
+                        modifier = Modifier
+                            .width(104.dp)
+                            .aspectRatio(59f / 86f)
+                            .clip(RoundedCornerShape(6.dp)),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(card.name ?: "卡片 #${card.code}", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "卡号 ${card.code}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                        if (card.copies > 0) {
+                            Text(
+                                "这套构筑带 ${card.copies} 张",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 when (val s = state) {
                     CardInfoState.Loading -> Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -979,7 +1054,7 @@ private fun CardEffectDialog(card: BuildCard, onDismiss: () -> Unit) {
                         if (!c.pdesc.isNullOrBlank()) {
                             Spacer(Modifier.height(8.dp))
                             Text("灵摆效果", style = MaterialTheme.typography.titleSmall)
-                            Text(c.pdesc, style = MaterialTheme.typography.bodySmall)
+                            Text(c.pdesc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (!c.desc.isNullOrBlank()) {
                             Spacer(Modifier.height(8.dp))
@@ -987,7 +1062,7 @@ private fun CardEffectDialog(card: BuildCard, onDismiss: () -> Unit) {
                                 if (!c.pdesc.isNullOrBlank()) "怪兽效果" else "卡片效果",
                                 style = MaterialTheme.typography.titleSmall,
                             )
-                            Text(c.desc, style = MaterialTheme.typography.bodySmall)
+                            Text(c.desc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (c.desc.isNullOrBlank() && c.pdesc.isNullOrBlank()) {
                             Spacer(Modifier.height(8.dp))
@@ -1000,11 +1075,7 @@ private fun CardEffectDialog(card: BuildCard, onDismiss: () -> Unit) {
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        },
-    )
+    }
 }
 
 @Composable

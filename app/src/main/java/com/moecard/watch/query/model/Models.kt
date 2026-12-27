@@ -30,6 +30,8 @@ data class QueryIdentity(
     val role: String,
     val writes: Boolean,
     val device: String? = null,
+    /** /query-api/me·/status 新增 features；缺字段/空数组按“不支持”处理，对应入口要隐藏。 */
+    val features: Set<String> = emptySet(),
 )
 
 fun parseTokenPair(json: JSONObject): TokenPair? {
@@ -52,7 +54,18 @@ fun parseIdentity(json: JSONObject): QueryIdentity = QueryIdentity(
     role = json.optString("role", "user"),
     writes = json.optBoolean("writes", false),
     device = if (json.has("device")) json.optString("device") else null,
+    features = parseFeatureSet(json.optJSONArray("features")),
 )
+
+/** features 数组 → Set；解析失败/缺失都当作空集合，调用方据此隐藏对应入口。 */
+private fun parseFeatureSet(arr: JSONArray?): Set<String> {
+    if (arr == null) return emptySet()
+    val out = LinkedHashSet<String>()
+    for (i in 0 until arr.length()) {
+        arr.optString(i, "").trim().takeIf { it.isNotBlank() }?.let { out.add(it) }
+    }
+    return out
+}
 
 // ---------- 官方 arena：玩家资料 / 对战历史 ----------
 
@@ -1030,6 +1043,10 @@ data class CardWinrate(
     val second: RateBase?,
     val unknown: RateBase?,
     val generatedAt: Double,
+    // 携卡胜率（服务端 2026-11-30 新增；旧服务端没有这些字段时按可选字段处理，缺失不补 0）：
+    val carried: RateBase? = null,
+    val mainCarried: RateBase? = null,
+    val sideCarried: RateBase? = null,
 )
 
 fun parseCardWinrate(payload: Any?): CardWinrate {
@@ -1060,6 +1077,7 @@ fun parseCardWinrate(payload: Any?): CardWinrate {
         }
     }
     val order = root.optJSONObject("order")
+    val sections = root.optJSONObject("sections")
     return CardWinrate(
         code = root.optLong("code", 0L),
         name = root.optText("name") ?: "",
@@ -1072,6 +1090,9 @@ fun parseCardWinrate(payload: Any?): CardWinrate {
         second = parseRateBase(order?.optJSONObject("second")),
         unknown = parseRateBase(order?.optJSONObject("unknown")),
         generatedAt = root.optDouble("generated_at", 0.0),
+        carried = parseRateBase(root.optJSONObject("carried")),
+        mainCarried = parseRateBase(sections?.optJSONObject("main")?.optJSONObject("carried")),
+        sideCarried = parseRateBase(sections?.optJSONObject("side")?.optJSONObject("carried")),
     )
 }
 
@@ -1241,4 +1262,224 @@ fun ReplayMatch.outcomeFor(player: String): String? {
 fun ReplayMatch.resultFor(player: String): String? = when {
     winner.isNotBlank() -> if (winner == player) "win" else "loss"
     else -> outcomeFor(player)?.takeIf { it == "win" || it == "loss" }
+}
+
+// ---------- 统计 /query-api/stats/*（服务端 2026-11-30 上线，见《安卓统计接口说明.md》） ----------
+//
+// 可用性以 /query-api/me 的 features 数组为准（见上方 QueryIdentity.features）。
+// matrix / matrix-cell / cards-extra / card-report / deck-options 这几个接口文档只给了参数和语义
+// 约定，没有给完整响应 JSON 示例；按本仓库一贯做法（CardDetail.details/metrics、BuildData 等）
+// 保留 raw 原样供 UI 兜底渲染，公共的 state/saved_at/排队信息统一解析成下面的 StatsMeta/QueueInfo。
+// card-options.presets 与 recordings/zip 的完成结构文档给了明确示例，按字段完整解析。
+
+/** 统计接口公共响应包络：对应 X-Statistics-State / X-Statistics-Saved-At 响应头与 meta 字段。
+ *  state 可能是 fresh/precomputed/stale/refreshing；未知状态不应直接视为失败。
+ *  state=null 或 savedAt=null 表示没有有效缓存时间。 */
+data class StatsMeta(
+    val state: String?,
+    val savedAt: Long?,
+)
+
+private fun parseStatsMeta(root: JSONObject?): StatsMeta {
+    val meta = root?.optJSONObject("meta")
+    val state = meta?.optText("state")
+    val savedAtRaw = meta?.optLong("saved_at", 0L) ?: 0L
+    return StatsMeta(state = state, savedAt = savedAtRaw.takeIf { it > 0 })
+}
+
+/** 排队/重试提示字段。estimate_ms 未知时为 null，不要展示确定的百分比；运行中 queuePosition=0。 */
+data class QueueInfo(
+    val taskState: String?,
+    val elapsedMs: Long?,
+    val jobId: String?,
+    val queuePosition: Int?,
+    val estimateMs: Long?,
+)
+
+private fun parseQueueInfo(o: JSONObject?): QueueInfo? {
+    if (o == null) return null
+    return QueueInfo(
+        taskState = o.optText("task_state"),
+        elapsedMs = if (o.has("elapsed_ms") && !o.isNull("elapsed_ms")) o.optLong("elapsed_ms") else null,
+        jobId = o.optText("job_id"),
+        queuePosition = if (o.has("queue_position") && !o.isNull("queue_position")) o.optInt("queue_position") else null,
+        estimateMs = if (o.has("estimate_ms") && !o.isNull("estimate_ms")) o.optLong("estimate_ms") else null,
+    )
+}
+
+/** GET /query-api/stats/matrix：具体单元格结构服务端未给完整示例，保留 raw 供渲染/后续细化。 */
+data class StatsMatrix(val meta: StatsMeta, val queue: QueueInfo?, val raw: JSONObject)
+
+fun parseStatsMatrix(payload: Any?, root: JSONObject): StatsMatrix = StatsMatrix(
+    meta = parseStatsMeta(root),
+    queue = parseQueueInfo(root.optJSONObject("queue")),
+    raw = payload as? JSONObject ?: JSONObject(),
+)
+
+/** GET /query-api/stats/matrix-cell：单格详情，结构同上未给完整示例。 */
+data class StatsMatrixCell(val meta: StatsMeta, val queue: QueueInfo?, val raw: JSONObject)
+
+fun parseStatsMatrixCell(payload: Any?, root: JSONObject): StatsMatrixCell = StatsMatrixCell(
+    meta = parseStatsMeta(root),
+    queue = parseQueueInfo(root.optJSONObject("queue")),
+    raw = payload as? JSONObject ?: JSONObject(),
+)
+
+/** GET /query-api/stats/cards-extra：额外卡统计。 */
+data class CardsExtra(val meta: StatsMeta, val queue: QueueInfo?, val raw: JSONObject)
+
+fun parseCardsExtra(payload: Any?, root: JSONObject): CardsExtra = CardsExtra(
+    meta = parseStatsMeta(root),
+    queue = parseQueueInfo(root.optJSONObject("queue")),
+    raw = payload as? JSONObject ?: JSONObject(),
+)
+
+/** GET /query-api/stats/card-report：卡报。 */
+data class CardReport(val meta: StatsMeta, val queue: QueueInfo?, val raw: JSONObject)
+
+fun parseCardReport(payload: Any?, root: JSONObject): CardReport = CardReport(
+    meta = parseStatsMeta(root),
+    queue = parseQueueInfo(root.optJSONObject("queue")),
+    raw = payload as? JSONObject ?: JSONObject(),
+)
+
+/** GET /query-api/stats/deck-options：卡组候选。 */
+data class DeckOptions(val meta: StatsMeta, val raw: JSONObject)
+
+fun parseDeckOptions(payload: Any?, root: JSONObject): DeckOptions = DeckOptions(
+    meta = parseStatsMeta(root),
+    raw = payload as? JSONObject ?: JSONObject(),
+)
+
+/** card-options.presets 里的单张候选卡。 */
+data class StatsPresetCard(val code: Long, val name: String)
+
+/** card-options.presets 里的一个套餐：cards 为候选字段，combinations 为组合卡号数组。
+ *  要求完整读出这两项，不在 App 另写一份套餐卡表。 */
+data class StatsPreset(
+    val id: String,
+    val name: String,
+    val cards: List<StatsPresetCard>,
+    val combinations: List<List<Long>>,
+)
+
+private fun parseStatsPreset(o: JSONObject): StatsPreset {
+    val cards = ArrayList<StatsPresetCard>()
+    o.optJSONArray("cards")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val code = c.optLong("code", 0L)
+            if (code <= 0L) continue
+            cards.add(StatsPresetCard(code, c.optText("name") ?: "#$code"))
+        }
+    }
+    val combos = ArrayList<List<Long>>()
+    o.optJSONArray("combinations")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val combo = arr.optJSONArray(i) ?: continue
+            val codes = (0 until combo.length()).map { combo.optLong(it, 0L) }.filter { it > 0 }
+            if (codes.isNotEmpty()) combos.add(codes)
+        }
+    }
+    return StatsPreset(
+        id = o.optString("id", ""),
+        name = o.optText("name") ?: o.optString("id", "?"),
+        cards = cards,
+        combinations = combos,
+    )
+}
+
+/** GET /query-api/stats/card-options：候选字段 rows（原样保留） + presets（完整解析）。 */
+data class CardOptions(
+    val rows: JSONArray?,
+    val presets: List<StatsPreset>,
+    val meta: StatsMeta,
+    val raw: JSONObject,
+)
+
+fun parseCardOptions(payload: Any?, root: JSONObject): CardOptions {
+    val o = payload as? JSONObject ?: JSONObject()
+    val presets = ArrayList<StatsPreset>()
+    o.optJSONArray("presets")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            presets.add(parseStatsPreset(p))
+        }
+    }
+    return CardOptions(rows = o.optJSONArray("rows"), presets = presets, meta = parseStatsMeta(root), raw = o)
+}
+
+/** GET /query-api/stats/recordings 单页里的一条小局样本。digest 用于 /sample 与 /sample/<digest>/file。 */
+data class RecordingSample(val digest: String, val player: String, val raw: JSONObject)
+
+/** 录像分页：samples 为当前页；matched/total/metrics/unique_recordings 基于全部匹配结果，不是当前页。
+ *  limit 默认 50（1~2000），offset 默认 0（0~1000000）。 */
+data class RecordingsPage(
+    val samples: List<RecordingSample>,
+    val matched: Int,
+    val total: Int,
+    val uniqueRecordings: Int,
+    val limit: Int,
+    val offset: Int,
+    val meta: StatsMeta,
+    val raw: JSONObject,
+)
+
+fun parseRecordingsPage(payload: Any?, root: JSONObject): RecordingsPage {
+    val o = payload as? JSONObject ?: JSONObject()
+    val samples = ArrayList<RecordingSample>()
+    o.optJSONArray("samples")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            samples.add(RecordingSample(digest = s.optString("digest", ""), player = s.optString("player", ""), raw = s))
+        }
+    }
+    return RecordingsPage(
+        samples = samples,
+        matched = o.optInt("matched", 0),
+        total = o.optInt("total", 0),
+        uniqueRecordings = o.optInt("unique_recordings", 0),
+        limit = o.optInt("limit", 50),
+        offset = o.optInt("offset", 0),
+        meta = parseStatsMeta(root),
+        raw = o,
+    )
+}
+
+/** POST /query-api/stats/recordings/zip 完成后的下载信息；下载不带 Bearer，链接约 5 小时有效。 */
+data class ZipJob(
+    val url: String?,
+    val expiresAt: Long?,
+    val files: Int,
+    val bytes: Long,
+    val matched: Int,
+    val queue: QueueInfo?,
+    val meta: StatsMeta,
+    val raw: JSONObject,
+)
+
+fun parseZipJob(payload: Any?, root: JSONObject): ZipJob {
+    val o = payload as? JSONObject ?: JSONObject()
+    return ZipJob(
+        url = o.optText("url"),
+        expiresAt = if (o.has("expires_at") && !o.isNull("expires_at")) o.optLong("expires_at") else null,
+        files = o.optInt("files", 0),
+        bytes = o.optLong("bytes", 0L),
+        matched = o.optInt("matched", 0),
+        queue = parseQueueInfo(root.optJSONObject("queue")),
+        meta = parseStatsMeta(root),
+        raw = o,
+    )
+}
+
+/** 413 too_many 的结构化错误（dimension=views|files|bytes）。 */
+data class TooManyError(val matched: Int, val limit: Int, val dimension: String)
+
+fun parseTooManyError(o: JSONObject): TooManyError? {
+    if (o.optString("error", "") != "too_many") return null
+    return TooManyError(
+        matched = o.optInt("matched", 0),
+        limit = o.optInt("limit", 0),
+        dimension = o.optString("dimension", ""),
+    )
 }

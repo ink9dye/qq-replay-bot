@@ -2,6 +2,20 @@ package com.moecard.watch.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import com.moecard.watch.ui.theme.Brand
+import com.moecard.watch.ui.watch.BotStatusCard
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +73,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.moecard.watch.BuildConfig
 import com.moecard.watch.query.auth.AuthStore
+import com.moecard.watch.query.model.QueryIdentity
 import com.moecard.watch.query.net.QuerySession
 import com.moecard.watch.ui.query.CardDetailScreen
 import com.moecard.watch.ui.query.DeckDetailScreen
@@ -69,13 +84,16 @@ import com.moecard.watch.ui.query.PlayerSubscribeAction
 import com.moecard.watch.ui.query.RosterScreen
 import com.moecard.watch.ui.query.SearchScreen
 import com.moecard.watch.ui.query.SettingsScreen
+import com.moecard.watch.ui.query.StatsHomeScreen
 import com.moecard.watch.ui.query.SubsScreen
 import com.moecard.watch.ui.watch.WatchScreen
 import com.moecard.watch.tools.ToolKind
 import com.moecard.watch.ui.tools.CannonScreen
 import com.moecard.watch.ui.tools.SmallWorldScreen
 import com.moecard.watch.ui.watch.WatchSetupScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 查询端主体导航：未登录 → 登录页；已登录 → 抽屉 + 手动返回栈。
@@ -93,6 +111,7 @@ sealed interface Dest {
     data class Deck(val name: String, val usage: Int) : Dest
     data object SmallWorld : Dest
     data object Cannon : Dest
+    data object StatsHome : Dest
 }
 
 /**
@@ -100,19 +119,24 @@ sealed interface Dest {
  */
 val LocalToolLauncher = staticCompositionLocalOf<((ToolKind) -> Unit)?> { null }
 
-private val rootDests = listOf(
-    Triple(Dest.Roster, "前百玩家", Icons.Filled.EmojiEvents),
-    Triple(Dest.Search, "搜索", Icons.Filled.Search),
-    Triple(Dest.Pie, "前百统计", Icons.Filled.PieChart),
-    Triple(Dest.Subs, "订阅管理", Icons.Filled.Notifications),
-    Triple(Dest.Watch, "观战机器人", Icons.Filled.Visibility),
-    Triple(Dest.Settings, "设置", Icons.Filled.Settings),
-)
+private data class NavEntry(val dest: Dest, val label: String, val icon: ImageVector)
 
-/** 抽屉里「工具」分组。 */
-private val toolDests = listOf(
-    Triple(Dest.SmallWorld, "小世界计算器", Icons.Filled.Public),
-    Triple(Dest.Cannon, "联立炮计算器", Icons.Filled.Calculate),
+/** 侧边栏三组入口：查询 / 工具 / 系统。 */
+private val navGroups = listOf(
+    "查询" to listOf(
+        NavEntry(Dest.Roster, "前百玩家", Icons.Filled.EmojiEvents),
+        NavEntry(Dest.Pie, "前百统计", Icons.Filled.BarChart),
+        NavEntry(Dest.Search, "搜索", Icons.Filled.Search),
+        NavEntry(Dest.Subs, "订阅管理", Icons.Filled.Notifications),
+    ),
+    "工具" to listOf(
+        NavEntry(Dest.SmallWorld, "小世界计算器", Icons.Filled.Public),
+        NavEntry(Dest.Cannon, "联立炮计算器", Icons.Filled.Calculate),
+    ),
+    "系统" to listOf(
+        NavEntry(Dest.Watch, "观战机器人", Icons.Filled.Visibility),
+        NavEntry(Dest.Settings, "设置", Icons.Filled.Settings),
+    ),
 )
 
 private fun titleOf(dest: Dest): String = when (dest) {
@@ -127,6 +151,7 @@ private fun titleOf(dest: Dest): String = when (dest) {
     is Dest.Deck -> dest.name
     Dest.SmallWorld -> "小世界计算器"
     Dest.Cannon -> "联立炮计算器"
+    Dest.StatsHome -> "卡片、录像与胜率矩阵"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -149,6 +174,19 @@ fun AppRoot() {
     val ctx = LocalContext.current
     val authStore = remember { AuthStore(ctx) }
     val identity = session!!.identity
+
+    // 统计入口是否显示：以 /query-api/me 的 features 为准，登录后台拉一次；拉不到就按未开放隐藏。
+    var queryIdentity by remember(identity) { mutableStateOf<QueryIdentity?>(null) }
+    LaunchedEffect(identity, drawerState.currentValue) {
+        if (queryIdentity!=null && drawerState.currentValue==androidx.compose.material3.DrawerValue.Closed) return@LaunchedEffect
+        queryIdentity = try {
+            withContext(Dispatchers.IO) { QuerySession.api().me() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val statsEnabled = queryIdentity?.features?.any { it in setOf("stats.matrix","stats.card_report","stats.recordings","stats.cards_extra") } == true
+
     var onboarded by remember(identity) { mutableStateOf(authStore.isWatchOnboarded(identity)) }
     var setupMode by remember(identity) { mutableStateOf(false) }
     val watchConfig by watchVm.config.collectAsStateWithLifecycle()
@@ -223,48 +261,99 @@ fun AppRoot() {
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !setupMode,
+        gesturesEnabled = !setupMode && (current != Dest.StatsHome || drawerState.isOpen),
         drawerContent = {
-            ModalDrawerSheet {
-                DrawerHeader(session!!.identity, session!!.role, session!!.writes)
-                Spacer(Modifier.height(4.dp))
-                rootDests.forEach { (dest, label, icon) ->
-                    NavigationDrawerItem(
-                        label = { Text(label) },
-                        icon = { Icon(icon, contentDescription = label) },
-                        selected = current == dest,
-                        onClick = { switchRoot(dest) },
-                        modifier = Modifier.padding(horizontal = 8.dp),
+            ModalDrawerSheet(
+                drawerShape = RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp),
+                drawerContainerColor = MaterialTheme.colorScheme.surface,
+            ) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    DrawerHeader(session!!.identity, session!!.role, session!!.writes)
+                    BotStatusCard(
+                        watchVm,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        onClick = { switchRoot(Dest.Watch) },
+                    )
+                    navGroups.forEach { (group, entries) ->
+                        Text(
+                            group,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(start = 26.dp, top = 16.dp, bottom = 4.dp),
+                        )
+                        entries.forEach { e ->
+                            val on = current == e.dest
+                            NavigationDrawerItem(
+                                label = {
+                                    Text(
+                                        e.label,
+                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                icon = { Icon(e.icon, contentDescription = e.label) },
+                                selected = on,
+                                onClick = { switchRoot(e.dest) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = NavigationDrawerItemDefaults.colors(
+                                    selectedContainerColor = Brand.BlueSoft,
+                                    unselectedContainerColor = Color.Transparent,
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                            )
+                        }
+                    }
+                    if (statsEnabled) {
+                        Text(
+                            "统计",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(start = 26.dp, top = 16.dp, bottom = 4.dp),
+                        )
+                        val statsOn = current == Dest.StatsHome
+                        NavigationDrawerItem(
+                            label = {
+                                Text(
+                                    "卡片、录像与胜率矩阵",
+                                    fontWeight = if (statsOn) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            icon = { Icon(Icons.Filled.Assessment, contentDescription = "统计") },
+                            selected = statsOn,
+                            onClick = { switchRoot(Dest.StatsHome) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = Brand.BlueSoft,
+                                unselectedContainerColor = Color.Transparent,
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "戏王版权局 · v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(horizontal = 26.dp, vertical = 12.dp),
                     )
                 }
-                Text(
-                    "工具",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp),
-                )
-                toolDests.forEach { (dest, label, icon) ->
-                    NavigationDrawerItem(
-                        label = { Text(label) },
-                        icon = { Icon(icon, contentDescription = label) },
-                        selected = current == dest,
-                        onClick = { switchRoot(dest) },
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "戏王版权局 · v${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
             }
         },
     ) {
         Scaffold(
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        scrolledContainerColor = MaterialTheme.colorScheme.background,
+                    ),
                     title = {
                         Text(
                             if (setupMode) "开启助战机器人" else titleOf(current),
@@ -330,6 +419,7 @@ fun AppRoot() {
                     )
                     Dest.SmallWorld -> SmallWorldScreen()
                     Dest.Cannon -> CannonScreen()
+                    Dest.StatsHome -> StatsHomeScreen()
                 }
             }
             }
@@ -340,22 +430,39 @@ fun AppRoot() {
 @Composable
 private fun DrawerHeader(identity: String, role: String, writes: Boolean) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 16.dp, top = 28.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // QQ 官方头像 CDN；加载失败自动回落为默认占位
+        // QQ 官方头像 CDN；加载失败自动回落为浅蓝圆底
         AsyncImage(
             model = "https://q1.qlogo.cn/g?b=qq&nk=$identity&s=100",
             contentDescription = "头像",
-            modifier = Modifier.size(48.dp).clip(CircleShape),
+            modifier = Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(Brand.BlueSoft),
         )
         Spacer(Modifier.width(12.dp))
-        Column {
-            Text(identity.ifBlank { "已登录" }, style = MaterialTheme.typography.titleMedium)
-            Row {
-                Tag("角色 $role")
-                if (writes) Tag("可写")
-            }
+        Column(Modifier.weight(1f)) {
+            Text(
+                "戏王版权局",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                buildString {
+                    append(identity.ifBlank { "已登录" })
+                    append(" · 角色 ")
+                    append(role)
+                    if (writes) append(" · 可写")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

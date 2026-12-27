@@ -33,7 +33,6 @@ import com.moecard.watch.query.model.parseSubscriptions
 import com.moecard.watch.query.model.parseTokenPair
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import kotlin.text.Charsets
@@ -182,6 +181,15 @@ class QueryApi(private val server: String, private val trustSelfSigned: Boolean)
             else -> null
         }
         if (specific != null) return RuntimeException(specific)
+        // 统计接口（stats.*，2026-11-30 上线）专用错误码：按文档各自要求不同的客户端动作，
+        // 不能都当成普通失败处理，所以单独成类，由调用方 catch 后决定要不要重试/怎么提示。
+        when {
+            status == 403 && detail == "disabled" -> return DisabledException("该统计功能未开放")
+            status == 503 && detail == "resource_busy" -> return ResourceBusyException("统计资源繁忙，请按提示时间重试")
+            status == 503 && detail == "query_timeout" -> return StatsTimeoutException("统计计算超时，已停止自动轮询，建议缩小条件或稍后重试")
+            status == 503 && detail == "civil_snapshot_unavailable" -> return SnapshotUnavailableException("统计快照暂不可用")
+            status == 503 && detail == "statistics_unavailable" -> return StatisticsUnavailableException("统计服务暂不可用")
+        }
         val base = when (status) {
             400 -> "请求无效"
             403 -> "没有权限（订阅写入需服务端开启写入且账号有写权限）"
@@ -205,6 +213,21 @@ class QueryApi(private val server: String, private val trustSelfSigned: Boolean)
 
     /** 上游计算超时：只退避重试 2 次（3s、6s），不无限等。 */
     private class UnavailableException(msg: String) : RuntimeException(msg)
+
+    /** 403 disabled：功能未开放，隐藏入口，不重试。 */
+    class DisabledException(msg: String) : RuntimeException(msg)
+
+    /** 503 resource_busy：按 Retry-After 等待后可重试（由调用方处理退避时长）。 */
+    class ResourceBusyException(msg: String) : RuntimeException(msg)
+
+    /** 503 query_timeout：停止当前自动轮询，不要继续无脑重试。 */
+    class StatsTimeoutException(msg: String) : RuntimeException(msg)
+
+    /** 503 civil_snapshot_unavailable：暂不可用，不连续重试。 */
+    class SnapshotUnavailableException(msg: String) : RuntimeException(msg)
+
+    /** 503 statistics_unavailable：少量退避重试后提示失败。 */
+    class StatisticsUnavailableException(msg: String) : RuntimeException(msg)
 
     /**
      * 全局串行闸门 + 繁忙重试：自建查询接口同一时刻只允许一条在途
@@ -230,7 +253,7 @@ class QueryApi(private val server: String, private val trustSelfSigned: Boolean)
                     // 但只退避 2 次：既不让用户干等，也不继续占着服务的 heavy 槽位。
                     timeoutAttempt++
                     if (timeoutAttempt > 2) {
-                        throw RuntimeException("服务器计算超时，请稍后重试", e)
+                        throw RuntimeException("查询服务暂时无法提供数据（503 · query_unavailable），请稍后重试", e)
                     }
                     val wait = if (timeoutAttempt == 1) 3000L else 6000L + (0..1500).random()
                     Thread.sleep(wait)
@@ -276,6 +299,12 @@ class QueryApi(private val server: String, private val trustSelfSigned: Boolean)
     }
 
     // ---------- 查询 ----------
+
+    // 首页只取一次快照。等待上游时不能占用用户查询和权限检查的全局队列。
+    internal fun homeRoster(): HomeRoster {
+        val response = authed("GET", "/query-api/top100")
+        return readHomeRoster(response.first) { dataOf(response) }
+    }
 
     fun top100(): RosterData = queued {
         parseRoster(dataOf(authed("GET", "/query-api/top100")))
@@ -360,6 +389,13 @@ class QueryApi(private val server: String, private val trustSelfSigned: Boolean)
         require(code in 1..4294967295L) { "卡号超出范围" }
         val safeLimit = limit.coerceIn(1, 20)
         parseCardWinrate(dataOf(authed("GET", "/query-api/card/$code/winrate?limit=$safeLimit")))
+    }
+
+    internal fun stats() = NativeStatsApi(base(),trustSelfSigned) { token ->
+        synchronized(refreshLock) {
+            val current=QuerySession.currentAccessToken() ?: throw AuthException("请重新登录")
+            if(current==token) doRefresh()
+        }
     }
 
     // ---------- 订阅（需要服务端 writes_enabled + 账号 writes） ----------

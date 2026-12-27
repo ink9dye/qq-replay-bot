@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
             MoeCardTheme {
                 // 查询端为应用主体（登录判定 + 抽屉导航），观战机器人保留为其中一个入口
                 AppRoot()
+                UpdateHost()
             }
         }
     }

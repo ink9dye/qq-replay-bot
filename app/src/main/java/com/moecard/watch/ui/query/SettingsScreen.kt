@@ -51,6 +51,7 @@ fun SettingsScreen(onLoggedOut: () -> Unit) {
     val watchVm: MainViewModel = viewModel()
 
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp)) {
+        com.moecard.watch.ui.UpdateSettings()
         Text("查询服务器", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
         OutlinedTextField(
